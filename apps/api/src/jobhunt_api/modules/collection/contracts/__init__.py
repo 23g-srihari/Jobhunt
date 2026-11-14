@@ -14,6 +14,7 @@ from .search_profile import (
     SearchKeywords,
     SearchProfile,
     SearchProfileResponse,
+    SearchProfileUpdate,
 )
 from .sources import JobSourceName
 
@@ -31,5 +32,6 @@ __all__ = [
     "SearchKeywords",
     "SearchProfile",
     "SearchProfileResponse",
+    "SearchProfileUpdate",
     "build_job_identifier",
 ]

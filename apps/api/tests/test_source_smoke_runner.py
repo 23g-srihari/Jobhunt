@@ -182,11 +182,13 @@ def test_role_smoke_builder_forwards_description_enrichment_choice(
 
     build_role_smoke_report(
         runner,
-        "Python Developer",
-        location="Bengaluru",
-        hours_old=336,
-        results_wanted=5,
-        fetch_descriptions=fetch_descriptions,
+        JobSearchRequest(
+            role="Python Developer",
+            location="Bengaluru",
+            hours_old=336,
+            results_wanted=5,
+            fetch_descriptions=fetch_descriptions,
+        ),
     )
 
     assert collector.last_search_request.fetch_descriptions is fetch_descriptions

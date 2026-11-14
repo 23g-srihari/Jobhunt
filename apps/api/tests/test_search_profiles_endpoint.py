@@ -272,8 +272,6 @@ def test_update_changes_name_and_location(
         f"/api/search-profiles/{created['profile_id']}",
         json={
             **sample_profile,
-            "profile_id": created["profile_id"],
-            "created_at": created["created_at"],
             "name": "Updated",
             "location": "Hyderabad",
         },
@@ -291,14 +289,11 @@ def test_update_preserves_profile_id(
 
     updated = client.put(
         f"/api/search-profiles/{created['profile_id']}",
-        json={
-            **sample_profile,
-            "profile_id": created["profile_id"],
-            "created_at": created["created_at"],
-        },
+        json={**sample_profile},
     ).json()
 
     assert updated["profile_id"] == created["profile_id"]
+    assert updated["created_at"] == created["created_at"]
 
 
 def test_update_nonexistent_returns_404(
@@ -309,22 +304,19 @@ def test_update_nonexistent_returns_404(
     assert response.status_code == HTTPStatus.NOT_FOUND
 
 
-def test_update_mismatched_id_returns_400(
+def test_update_rejects_identity_in_payload(
     client: TestClient, sample_profile: dict[str, object]
 ) -> None:
+    """Identity comes from the path; sending it in the body is an error."""
+
     created = client.post("/api/search-profiles", json=sample_profile).json()
 
-    # Send a payload whose profile_id differs from the URL
     response = client.put(
         f"/api/search-profiles/{created['profile_id']}",
-        json={
-            **sample_profile,
-            "profile_id": str(uuid4()),
-            "created_at": created["created_at"],
-        },
+        json={**sample_profile, "profile_id": str(uuid4())},
     )
 
-    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
 
 def test_update_invalid_uuid_returns_422(

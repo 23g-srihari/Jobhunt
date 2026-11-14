@@ -14,7 +14,7 @@ CountryCode = Annotated[
 class CollectionSettings(CollectionContract):
     """Named collection windows; orchestration and retry policy are later concerns."""
 
-    bootstrap_window_days: int = Field(default=14, ge=1, le=31)
+    bootstrap_window_days: int = Field(default=15, ge=1, le=31)
     incremental_overlap_minutes: int = Field(default=120, ge=60, le=1440)
 
     @property

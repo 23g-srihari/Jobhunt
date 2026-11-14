@@ -50,11 +50,13 @@ def make_discovered_job(**overrides: Any) -> DiscoveredJobPosting:
     return DiscoveredJobPosting(**values)
 
 
-def test_bootstrap_window_is_explicitly_fourteen_days() -> None:
+def test_bootstrap_window_is_explicitly_fifteen_days() -> None:
+    """The bootstrap window is the agreed fifteen-day history."""
+
     settings = CollectionSettings()
 
-    assert settings.bootstrap_window_days == 14
-    assert settings.bootstrap_window_hours == 336
+    assert settings.bootstrap_window_days == 15
+    assert settings.bootstrap_window_hours == 360
 
 
 def test_collection_settings_reject_invalid_window() -> None:

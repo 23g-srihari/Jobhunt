@@ -1,27 +1,24 @@
 """In-memory search profile management for local testing and API development."""
 
+from datetime import UTC, datetime
 from uuid import UUID
 
-from ..contracts import SearchProfile, SearchProfileResponse
+from ..contracts import SearchProfile, SearchProfileResponse, SearchProfileUpdate
 
 
 class SearchProfileService:
-    """Manage user-defined search profiles without persistence yet."""
+    """Manage user-defined search profiles in memory."""
 
     def __init__(self) -> None:
         self._profiles: dict[UUID, SearchProfile] = {}
 
     def create_profile(self, profile: SearchProfile) -> SearchProfileResponse:
-        """Store a new search profile and return its response representation."""
-
         if profile.profile_id in self._profiles:
             raise ValueError(f"Profile {profile.profile_id} already exists.")
         self._profiles[profile.profile_id] = profile
         return self._to_response(profile)
 
     def get_profile(self, profile_id: UUID) -> SearchProfileResponse:
-        """Retrieve a single profile by ID."""
-
         profile = self._profiles.get(profile_id)
         if profile is None:
             raise KeyError(f"Profile {profile_id} not found.")
@@ -30,36 +27,38 @@ class SearchProfileService:
     def list_profiles(
         self, active_only: bool = True
     ) -> tuple[SearchProfileResponse, ...]:
-        """List all profiles, optionally filtering to active ones only."""
-
         profiles = list(self._profiles.values())
         if active_only:
             profiles = [p for p in profiles if p.active]
         return tuple(self._to_response(p) for p in profiles)
 
     def update_profile(
-        self, profile_id: UUID, updated_profile: SearchProfile
+        self, profile_id: UUID, update: SearchProfileUpdate
     ) -> SearchProfileResponse:
-        """Replace an existing profile with new values."""
-
-        if profile_id not in self._profiles:
+        """Replace the editable settings of an existing profile."""
+        stored = self._profiles.get(profile_id)
+        if stored is None:
             raise KeyError(f"Profile {profile_id} not found.")
-        if updated_profile.profile_id != profile_id:
-            raise ValueError("Profile ID in payload does not match URL parameter.")
-        self._profiles[profile_id] = updated_profile
-        return self._to_response(updated_profile)
+        replaced = SearchProfile(
+            profile_id=stored.profile_id,
+            name=update.name,
+            keywords_list=update.keywords_list,
+            location=update.location,
+            country_code=update.country_code,
+            active=update.active,
+            created_at=stored.created_at,
+            updated_at=datetime.now(UTC),
+        )
+        self._profiles[profile_id] = replaced
+        return self._to_response(replaced)
 
     def delete_profile(self, profile_id: UUID) -> None:
-        """Remove a profile by ID."""
-
         if profile_id not in self._profiles:
             raise KeyError(f"Profile {profile_id} not found.")
         del self._profiles[profile_id]
 
     @staticmethod
     def _to_response(profile: SearchProfile) -> SearchProfileResponse:
-        """Convert a stored profile to its API response representation."""
-
         return SearchProfileResponse(
             profile_id=profile.profile_id,
             name=profile.name,

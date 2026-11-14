@@ -9,6 +9,7 @@ from jobhunt_api.modules.collection.contracts import (
     SearchKeywords,
     SearchProfile,
     SearchProfileResponse,
+    SearchProfileUpdate,
 )
 from jobhunt_api.modules.collection.search_profile.service import SearchProfileService
 
@@ -167,14 +168,14 @@ def test_search_profile_service_updates_profile() -> None:
     )
     service.create_profile(original)
 
-    updated = SearchProfile(
-        profile_id=original.profile_id,
-        name="Backend Updated",
-        keywords_list=(SearchKeywords(keywords="Python, Django"),),
-        location="Hyderabad",
-        created_at=original.created_at,
+    result = service.update_profile(
+        original.profile_id,
+        SearchProfileUpdate(
+            name="Backend Updated",
+            keywords_list=(SearchKeywords(keywords="Python, Django"),),
+            location="Hyderabad",
+        ),
     )
-    result = service.update_profile(original.profile_id, updated)
 
     assert result.name == "Backend Updated"
     assert result.location == "Hyderabad"

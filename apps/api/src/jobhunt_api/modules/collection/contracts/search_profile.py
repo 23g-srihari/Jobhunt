@@ -21,8 +21,7 @@ class SearchKeywords(CollectionContract):
     @field_validator("keywords")
     @classmethod
     def normalize_keywords(cls, value: str) -> str:
-        """Preserve user intent: trim each term, keep commas as separators."""
-
+        """Trim each comma-separated term and preserve non-empty terms."""
         normalized = ", ".join(
             term.strip() for term in value.split(",") if term.strip()
         )
@@ -30,11 +29,16 @@ class SearchKeywords(CollectionContract):
             raise ValueError("keywords must contain at least one non-empty term.")
         return normalized
 
+    @property
+    def search_term(self) -> str:
+        """Return the space-joined query text sent to job boards."""
+        terms = (term.strip() for term in self.keywords.split(",") if term.strip())
+        return " ".join(" ".join(term.split()) for term in terms)
 
-class SearchProfile(CollectionContract):
-    """User-defined search preferences for job discovery."""
 
-    profile_id: ProfileId = Field(default_factory=uuid4)
+class SearchProfileSettings(CollectionContract):
+    """The editable settings shared by a stored profile and an update request."""
+
     name: RequiredText = Field(description="User-friendly profile name")
     keywords_list: tuple[SearchKeywords, ...] = Field(
         min_length=1,
@@ -43,21 +47,24 @@ class SearchProfile(CollectionContract):
     location: RequiredText = Field(description="Job location preference")
     country_code: str = Field(default="india", description="Job market country")
     active: bool = Field(default=True, description="Whether to use this profile")
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @field_validator("country_code")
     @classmethod
     def normalize_country_code(cls, value: str) -> str:
-        """Normalize country code: strip whitespace and lowercase."""
-
+        """Trim surrounding whitespace and lowercase the market country code."""
         return value.strip().lower() if isinstance(value, str) else value
+
+
+class SearchProfile(SearchProfileSettings):
+    """User-defined search preferences for job discovery."""
+
+    profile_id: ProfileId = Field(default_factory=uuid4)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @field_validator("updated_at")
     @classmethod
     def updated_at_must_be_utc(cls, value: datetime) -> datetime:
-        """Normalize timezone to UTC."""
-
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("updated_at must include a timezone.")
         return value.astimezone(UTC)
@@ -65,11 +72,13 @@ class SearchProfile(CollectionContract):
     @field_validator("created_at")
     @classmethod
     def created_at_must_be_utc(cls, value: datetime) -> datetime:
-        """Normalize timezone to UTC."""
-
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("created_at must include a timezone.")
         return value.astimezone(UTC)
+
+
+class SearchProfileUpdate(SearchProfileSettings):
+    """The fields a client may change on an existing profile."""
 
 
 class SearchProfileResponse(CollectionContract):

@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from jobhunt_api.modules.collection.contracts import (
     SearchKeywords,
     SearchProfile,
+    SearchProfileUpdate,
 )
 from jobhunt_api.modules.collection.search_profile.service import SearchProfileService
 
@@ -406,43 +407,42 @@ class TestSearchProfileServiceEdgeCases:
             location="Bengaluru",
         )
         service.create_profile(original)
-        updated = SearchProfile(
-            profile_id=original.profile_id,
-            name="Updated",
-            keywords_list=(SearchKeywords(keywords="Django"),),
-            location="Hyderabad",
-            created_at=original.created_at,
+        result = service.update_profile(
+            original.profile_id,
+            SearchProfileUpdate(
+                name="Updated",
+                keywords_list=(SearchKeywords(keywords="Django"),),
+                location="Hyderabad",
+            ),
         )
-        result = service.update_profile(original.profile_id, updated)
         assert result.profile_id == original.profile_id
 
     def test_update_nonexistent_profile_raises_keyerror(self) -> None:
         service = SearchProfileService()
-        profile = SearchProfile(
+        update = SearchProfileUpdate(
             name="Test",
             keywords_list=(SearchKeywords(keywords="Python"),),
             location="Bengaluru",
         )
         with pytest.raises(KeyError):
-            service.update_profile(uuid4(), profile)
+            service.update_profile(uuid4(), update)
 
-    def test_update_with_mismatched_id_raises_valueerror(self) -> None:
-        service = SearchProfileService()
-        original = SearchProfile(
-            name="Test",
-            keywords_list=(SearchKeywords(keywords="Python"),),
-            location="Bengaluru",
-        )
-        service.create_profile(original)
-        mismatched = SearchProfile(
-            profile_id=uuid4(),  # Different ID
-            name="Updated",
-            keywords_list=(SearchKeywords(keywords="Django"),),
-            location="Hyderabad",
-            created_at=original.created_at,
-        )
-        with pytest.raises(ValueError, match="does not match"):
-            service.update_profile(original.profile_id, mismatched)
+    def test_update_contract_cannot_carry_identity_or_timestamps(self) -> None:
+        """Identity and creation time must not be expressible in an update."""
+
+        settings = {
+            "name": "Updated",
+            "keywords_list": [{"keywords": "Django"}],
+            "location": "Hyderabad",
+        }
+
+        with pytest.raises(ValidationError):
+            SearchProfileUpdate.model_validate({**settings, "profile_id": str(uuid4())})
+
+        with pytest.raises(ValidationError):
+            SearchProfileUpdate.model_validate(
+                {**settings, "created_at": "2026-01-01T00:00:00Z"}
+            )
 
     def test_delete_profile_and_cannot_retrieve(self) -> None:
         service = SearchProfileService()
@@ -496,14 +496,14 @@ class TestSearchProfileServiceEdgeCases:
         )
         service.create_profile(profile)
         for i in range(10):
-            updated = SearchProfile(
-                profile_id=profile.profile_id,
-                name=f"Updated {i}",
-                keywords_list=(SearchKeywords(keywords=f"Tech{i}"),),
-                location="Bengaluru",
-                created_at=profile.created_at,
+            result = service.update_profile(
+                profile.profile_id,
+                SearchProfileUpdate(
+                    name=f"Updated {i}",
+                    keywords_list=(SearchKeywords(keywords=f"Tech{i}"),),
+                    location="Bengaluru",
+                ),
             )
-            result = service.update_profile(profile.profile_id, updated)
             assert result.name == f"Updated {i}"
 
     def test_list_order_consistent(self) -> None:
@@ -534,15 +534,15 @@ class TestSearchProfileServiceEdgeCases:
         active_list = service.list_profiles(active_only=True)
         assert len(active_list) == 0
 
-        activated = SearchProfile(
-            profile_id=profile.profile_id,
-            name="Test",
-            keywords_list=(SearchKeywords(keywords="Python"),),
-            location="Bengaluru",
-            active=True,
-            created_at=profile.created_at,
+        service.update_profile(
+            profile.profile_id,
+            SearchProfileUpdate(
+                name="Test",
+                keywords_list=(SearchKeywords(keywords="Python"),),
+                location="Bengaluru",
+                active=True,
+            ),
         )
-        service.update_profile(profile.profile_id, activated)
         active_list = service.list_profiles(active_only=True)
         assert len(active_list) == 1
 
@@ -557,14 +557,14 @@ class TestSearchProfileServiceEdgeCases:
             created_at=original_created,
         )
         service.create_profile(profile)
-        updated = SearchProfile(
-            profile_id=profile.profile_id,
-            name="Updated",
-            keywords_list=(SearchKeywords(keywords="Django"),),
-            location="Hyderabad",
-            created_at=original_created,
+        result = service.update_profile(
+            profile.profile_id,
+            SearchProfileUpdate(
+                name="Updated",
+                keywords_list=(SearchKeywords(keywords="Django"),),
+                location="Hyderabad",
+            ),
         )
-        result = service.update_profile(profile.profile_id, updated)
         assert result.created_at == original_created
 
     def test_updated_at_changes_on_update(self) -> None:
@@ -582,14 +582,14 @@ class TestSearchProfileServiceEdgeCases:
 
         time.sleep(0.01)
 
-        updated_profile = SearchProfile(
-            profile_id=profile.profile_id,
-            name="Updated",
-            keywords_list=(SearchKeywords(keywords="Django"),),
-            location="Hyderabad",
-            created_at=profile.created_at,
+        updated = service.update_profile(
+            profile.profile_id,
+            SearchProfileUpdate(
+                name="Updated",
+                keywords_list=(SearchKeywords(keywords="Django"),),
+                location="Hyderabad",
+            ),
         )
-        updated = service.update_profile(profile.profile_id, updated_profile)
         assert updated.updated_at >= created.updated_at
 
 

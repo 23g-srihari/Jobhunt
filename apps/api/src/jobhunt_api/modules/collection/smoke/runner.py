@@ -1,6 +1,6 @@
 """Controlled multi-source smoke runner; no scheduler or durable crawl state."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from time import perf_counter
@@ -13,6 +13,7 @@ from ..contracts import (
     CollectionErrorCategory,
     JobCollectionResult,
     JobSearchRequest,
+    JobSourceName,
 )
 from ..job_source import JobSource
 from .reporting import SmokeRunReport, SourceSmokeReport
@@ -31,8 +32,6 @@ class SourceSmokeRunner:
         collection_clock: CollectionClock | None = None,
         monotonic_clock: MonotonicClock = perf_counter,
     ) -> None:
-        """Accept collectors explicitly; one worker per distinct source is the limit."""
-
         self._collectors = tuple(collectors)
         self._collection_clock = collection_clock or (lambda: datetime.now(UTC))
         self._monotonic_clock = monotonic_clock
@@ -42,17 +41,40 @@ class SourceSmokeRunner:
         if len(source_names) != len(set(source_names)):
             raise ValueError("Smoke collectors must represent distinct sources.")
 
-    def run(self, search_request: JobSearchRequest) -> SmokeRunReport:
-        """Return all source outcomes while preserving source-specific failures."""
+    def run(
+        self,
+        search_request: JobSearchRequest,
+        *,
+        sources: frozenset[JobSourceName] | None = None,
+    ) -> SmokeRunReport:
+        """Run all selected sources for one search request."""
+        selected_collectors = self._select_collectors(sources)
+        requests = {
+            collector.source_name: search_request for collector in selected_collectors
+        }
+        return self.run_requests(requests)
 
+    def run_requests(
+        self,
+        requests: Mapping[JobSourceName, JobSearchRequest],
+    ) -> SmokeRunReport:
+        """Run each requested source with its own search window."""
+        selected_collectors = tuple(
+            collector
+            for collector in self._collectors
+            if collector.source_name in requests
+        )
         started_at = self._collection_clock()
         started_timer = self._monotonic_clock()
-        max_workers = len(self._collectors)
+        max_workers = len(selected_collectors)
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             source_reports = tuple(
                 executor.map(
-                    lambda collector: self._collect_source(collector, search_request),
-                    self._collectors,
+                    lambda collector: self._collect_source(
+                        collector,
+                        requests[collector.source_name],
+                    ),
+                    selected_collectors,
                 )
             )
         return SmokeRunReport(
@@ -61,11 +83,21 @@ class SourceSmokeRunner:
             source_reports=source_reports,
         )
 
+    def _select_collectors(
+        self,
+        sources: frozenset[JobSourceName] | None,
+    ) -> tuple[JobSource, ...]:
+        if sources is None:
+            return self._collectors
+        return tuple(
+            collector
+            for collector in self._collectors
+            if collector.source_name in sources
+        )
+
     def _collect_source(
         self, collector: JobSource, search_request: JobSearchRequest
     ) -> SourceSmokeReport:
-        """Return one report even if a collector violates its error-result contract."""
-
         started_timer = self._monotonic_clock()
         try:
             result = collector.collect_jobs(search_request)
@@ -91,8 +123,7 @@ class SourceSmokeRunner:
 
 
 def build_default_smoke_runner() -> SourceSmokeRunner:
-    """Compose exactly the three approved JobSpy sources for manual smoke runs."""
-
+    """Compose the three approved JobSpy sources for manual smoke runs."""
     return SourceSmokeRunner(
         collectors=(
             LinkedInJobCollector(),
@@ -104,20 +135,6 @@ def build_default_smoke_runner() -> SourceSmokeRunner:
 
 def build_role_smoke_report(
     runner: SourceSmokeRunner,
-    role: str,
-    *,
-    location: str,
-    hours_old: int,
-    results_wanted: int,
-    fetch_descriptions: bool = False,
+    search_request: JobSearchRequest,
 ) -> SmokeRunReport:
-    """Execute one bounded role request with explicit description enrichment."""
-
-    search_request = JobSearchRequest(
-        role=role,
-        location=location,
-        hours_old=hours_old,
-        results_wanted=results_wanted,
-        fetch_descriptions=fetch_descriptions,
-    )
     return runner.run(search_request)

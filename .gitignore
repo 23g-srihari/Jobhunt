@@ -11,4 +11,11 @@ dist/
 *.egg-info/
 .coverage
 htmlcov/
-apps/api/EDGE_CASE_REPORT.md 
+
+# Documentation and notes
+*.md
+**/*.md
+
+# Demo and scratch scripts
+scripts/
+**/scripts/

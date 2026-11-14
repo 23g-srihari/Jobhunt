@@ -1,26 +1,24 @@
 """REST API endpoints for search profile management."""
 
 from http import HTTPStatus
-from typing import Annotated
+from typing import Annotated, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ...modules.collection.contracts import (
     SearchProfile,
     SearchProfileResponse,
+    SearchProfileUpdate,
 )
 from ...modules.collection.search_profile.service import SearchProfileService
 
 router = APIRouter(prefix="/api/search-profiles", tags=["search-profiles"])
 
 
-def get_service() -> SearchProfileService:
-    """Dependency: returns the shared service instance."""
-    return _shared_service
+def get_service(request: Request) -> SearchProfileService:
+    return cast(SearchProfileService, request.app.state.search_profile_service)
 
-
-_shared_service = SearchProfileService()
 
 ServiceDep = Annotated[SearchProfileService, Depends(get_service)]
 
@@ -34,15 +32,7 @@ ServiceDep = Annotated[SearchProfileService, Depends(get_service)]
 def create_search_profile(
     profile: SearchProfile, service: ServiceDep
 ) -> SearchProfileResponse:
-    """Create a new job search profile with keywords and location preferences.
-
-    - **name**: Friendly label, e.g. "Backend Python Bengaluru"
-    - **keywords_list**: One or more groups; each group is comma-separated AND terms.
-      e.g. `[{"keywords": "Python, Backend"}, {"keywords": "Django, FastAPI"}]`
-    - **location**: Job location, e.g. "Bengaluru"
-    - **country_code**: Defaults to "india"
-    - **active**: Defaults to true
-    """
+    """Create a new job search profile with keywords and location preferences."""
     try:
         return service.create_profile(profile)
     except ValueError as error:
@@ -59,7 +49,7 @@ def create_search_profile(
 def list_search_profiles(
     service: ServiceDep, active_only: bool = True
 ) -> list[SearchProfileResponse]:
-    """List all search profiles. Pass `active_only=false` to include inactive ones."""
+    """List all search profiles. Pass active_only=false to include inactive ones."""
     return list(service.list_profiles(active_only=active_only))
 
 
@@ -84,18 +74,14 @@ def get_search_profile(profile_id: UUID, service: ServiceDep) -> SearchProfileRe
     summary="Update a search profile",
 )
 def update_search_profile(
-    profile_id: UUID, updated_profile: SearchProfile, service: ServiceDep
+    profile_id: UUID, updated_profile: SearchProfileUpdate, service: ServiceDep
 ) -> SearchProfileResponse:
-    """Replace an existing search profile with new values."""
+    """Update editable settings of an existing profile."""
     try:
         return service.update_profile(profile_id, updated_profile)
     except KeyError as error:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND, detail=str(error)
-        ) from error
-    except ValueError as error:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST, detail=str(error)
         ) from error
 
 
