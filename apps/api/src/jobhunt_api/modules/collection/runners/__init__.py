@@ -11,6 +11,7 @@ from .pagination_policy import (
     PaginationPacing,
     PaginationPolicy,
     PaginationTerminationReason,
+    create_stealth_pagination_policy,
     default_ceiling_generator,
 )
 from .reporting import SmokeRunReport, SmokeSourceStatus, SourceSmokeReport
@@ -35,5 +36,6 @@ __all__ = [
     "build_default_smoke_runner",
     "build_platform_headers",
     "build_role_smoke_report",
+    "create_stealth_pagination_policy",
     "default_ceiling_generator",
 ]

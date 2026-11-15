@@ -63,3 +63,23 @@ def default_ceiling_generator(
     if policy.mode is CollectionMode.BOOTSTRAP:
         return chooser(policy.bootstrap_min_pages, policy.bootstrap_max_pages)
     return chooser(policy.incremental_min_pages, policy.incremental_max_pages)
+
+
+def create_stealth_pagination_policy(
+    mode: CollectionMode,
+    *,
+    bootstrap_max_pages: int = 10,
+    incremental_max_pages: int = 4,
+) -> PaginationPolicy:
+    """Create a 10-page stealth pagination policy for bounded batch crawls."""
+    return PaginationPolicy(
+        mode=mode,
+        page_size=20,
+        bootstrap_min_pages=min(8, bootstrap_max_pages),
+        bootstrap_max_pages=bootstrap_max_pages,
+        incremental_min_pages=min(2, incremental_max_pages),
+        incremental_max_pages=incremental_max_pages,
+        sub_page_threshold=5,
+        duplicate_saturation_threshold=0.90,
+        consecutive_saturated_pages_threshold=2,
+    )

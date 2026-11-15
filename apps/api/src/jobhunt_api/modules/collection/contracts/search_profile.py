@@ -12,10 +12,10 @@ ProfileId = Annotated[UUID, Field(description="Unique profile identifier")]
 
 
 class SearchKeywords(CollectionContract):
-    """One or more comma-separated keywords treated as AND terms for a single search."""
+    """One or more comma-separated or Boolean keywords for a single search."""
 
     keywords: RequiredText = Field(
-        description="Comma-separated keywords: 'Python, Backend' finds jobs with both."
+        description="Comma-separated keywords or Boolean expression."
     )
 
     @field_validator("keywords")
@@ -31,7 +31,9 @@ class SearchKeywords(CollectionContract):
 
     @property
     def search_term(self) -> str:
-        """Return the space-joined query text sent to job boards."""
+        """Return the query text sent to job boards."""
+        if "(" in self.keywords or '"' in self.keywords:
+            return self.keywords
         terms = (term.strip() for term in self.keywords.split(",") if term.strip())
         return " ".join(" ".join(term.split()) for term in terms)
 
