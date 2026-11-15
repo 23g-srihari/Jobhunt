@@ -10,6 +10,7 @@ from .transitions import (
     mark_unit_started,
     record_unit_failure,
     record_unit_success,
+    record_unit_throttled,
 )
 
 __all__ = [
@@ -23,4 +24,5 @@ __all__ = [
     "mark_unit_started",
     "record_unit_failure",
     "record_unit_success",
+    "record_unit_throttled",
 ]

@@ -41,5 +41,12 @@ class JobCollectionResult(CollectionContract):
     @property
     def is_complete(self) -> bool:
         """Return true only when no provider/record/adapter error was reported."""
-
         return not self.errors
+
+    @property
+    def is_throttled(self) -> bool:
+        """Return true if any reported error was due to rate-limiting."""
+        return any(
+            error.category is CollectionErrorCategory.RATE_LIMITED
+            for error in self.errors
+        )

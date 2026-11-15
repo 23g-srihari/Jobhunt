@@ -5,6 +5,7 @@ from enum import StrEnum
 
 from ..contracts import (
     CollectionError,
+    CollectionErrorCategory,
     CollectionWarning,
     DiscoveredJobPosting,
     JobCollectionResult,
@@ -36,6 +37,14 @@ class SourceSmokeReport(CollectionContract):
     warnings: tuple[CollectionWarning, ...] = ()
     jobs: tuple[DiscoveredJobPosting, ...] = ()
 
+    @property
+    def is_throttled(self) -> bool:
+        """Return true if any error on this report indicates a rate-limit."""
+        return any(
+            error.category is CollectionErrorCategory.RATE_LIMITED
+            for error in self.errors
+        )
+
     @classmethod
     def from_collection_result(
         cls,
@@ -46,7 +55,6 @@ class SourceSmokeReport(CollectionContract):
         result: JobCollectionResult,
     ) -> SourceSmokeReport:
         """Summarize one source result without hiding partial/failed outcomes."""
-
         job_ids = [job.job_id for job in result.jobs]
         duplicate_count = len(job_ids) - len(set(job_ids))
         if result.is_complete:

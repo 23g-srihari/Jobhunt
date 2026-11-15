@@ -43,6 +43,7 @@ class PlannedUnitOutcome:
     total_raw: int
     duplicate_count: int
     source_summaries: tuple[SourceRunSummary, ...]
+    throttled_sources: frozenset[JobSourceName] = frozenset()
 
     @property
     def hours_old(self) -> int:

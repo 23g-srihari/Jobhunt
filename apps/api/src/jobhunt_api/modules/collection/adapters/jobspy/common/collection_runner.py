@@ -33,7 +33,6 @@ class JobSpyCollectionRunner:
         convert_diagnostics: (Callable[[], tuple[CollectionError, ...]] | None) = None,
     ) -> JobCollectionResult:
         """Return a partial result whenever a provider/record failure is detected."""
-
         diagnostics_scope = capture_diagnostics or _empty_diagnostics_scope
         diagnostics_converter = convert_diagnostics or _no_errors
         if collected_at.tzinfo is None or collected_at.utcoffset() is None:
@@ -47,7 +46,11 @@ class JobSpyCollectionRunner:
                 f"{source.display_name} collection timed out before results arrived.",
                 retryable=True,
             )
-        except Exception:
+        except Exception as exc:
+            if _is_rate_limited_exception(exc):
+                return _rate_limited_failure(
+                    f"{source.display_name} received rate-limit throttle (HTTP 429)."
+                )
             return _adapter_failure(
                 f"{source.display_name} collection failed before results arrived."
             )
@@ -96,6 +99,31 @@ def _no_errors() -> tuple[CollectionError, ...]:
     return ()
 
 
+def _is_rate_limited_exception(exc: Exception) -> bool:
+    message = str(exc).lower()
+    if any(
+        term in message
+        for term in ("429", "too many requests", "rate limit", "throttl")
+    ):
+        return True
+    status_code = getattr(exc, "status_code", None) or getattr(
+        getattr(exc, "response", None), "status_code", None
+    )
+    return status_code == 429
+
+
+def _rate_limited_failure(message: str) -> JobCollectionResult:
+    return JobCollectionResult(
+        errors=(
+            CollectionError(
+                category=CollectionErrorCategory.RATE_LIMITED,
+                message=message,
+                retryable=True,
+            ),
+        ),
+    )
+
+
 def _adapter_failure(message: str, *, retryable: bool = False) -> JobCollectionResult:
     return JobCollectionResult(
         errors=(
@@ -104,5 +132,5 @@ def _adapter_failure(message: str, *, retryable: bool = False) -> JobCollectionR
                 message=message,
                 retryable=retryable,
             ),
-        )
+        ),
     )

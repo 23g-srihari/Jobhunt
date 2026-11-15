@@ -4,6 +4,9 @@ import inspect
 from collections.abc import Callable, Container
 
 from ..contracts import (
+    CollectionError,
+    CollectionErrorCategory,
+    CollectionWarning,
     DiscoveredJobPosting,
     JobCollectionResult,
     JobSearchRequest,
@@ -24,7 +27,7 @@ def _invoke_jitter(jitter_fn: Callable[..., float], page: int) -> float:
     try:
         sig = inspect.signature(jitter_fn)
         return jitter_fn(page) if len(sig.parameters) > 0 else jitter_fn()
-    except ValueError, TypeError:
+    except (ValueError, TypeError):
         return jitter_fn()
 
 
@@ -71,6 +74,8 @@ class PaginatedSourceRunner:
         """Collect pages up to target ceiling or until early-exit invariant is met."""
         started_timer = self._monotonic_clock()
         accumulated_jobs: list[DiscoveredJobPosting] = []
+        accumulated_errors: list[CollectionError] = []
+        accumulated_warnings: list[CollectionWarning] = []
         seen_job_ids: set[str] = set()
         pages_crawled = 0
         consecutive_saturated_pages = 0
@@ -89,13 +94,38 @@ class PaginatedSourceRunner:
 
             try:
                 page_result = self._collector.collect_jobs(page_request)
-            except Exception:
-                final_reason = PaginationTerminationReason.PROVIDER_ERROR_PRESERVED
+            except Exception as exc:
+                if any(
+                    term in str(exc).lower()
+                    for term in ("429", "too many requests", "rate limit", "throttl")
+                ):
+                    final_reason = PaginationTerminationReason.THROTTLE_BACKOFF
+                    accumulated_errors.append(
+                        CollectionError(
+                            category=CollectionErrorCategory.RATE_LIMITED,
+                            message=f"{self.source_name.display_name} throttled (429).",
+                            retryable=True,
+                        )
+                    )
+                else:
+                    final_reason = (
+                        PaginationTerminationReason.PROVIDER_ERROR_PRESERVED
+                    )
                 break
 
             if page_result.errors:
-                final_reason = PaginationTerminationReason.PROVIDER_ERROR_PRESERVED
+                if any(
+                    e.category is CollectionErrorCategory.RATE_LIMITED
+                    for e in page_result.errors
+                ):
+                    final_reason = PaginationTerminationReason.THROTTLE_BACKOFF
+                else:
+                    final_reason = (
+                        PaginationTerminationReason.PROVIDER_ERROR_PRESERVED
+                    )
                 accumulated_jobs.extend(page_result.jobs)
+                accumulated_errors.extend(page_result.errors)
+                accumulated_warnings.extend(page_result.warnings)
                 pages_crawled += 1
                 break
 
@@ -125,6 +155,7 @@ class PaginatedSourceRunner:
                 seen_job_ids.add(job.job_id)
                 accumulated_jobs.append(job)
 
+            accumulated_warnings.extend(page_result.warnings)
             pages_crawled += 1
 
             if (
@@ -139,7 +170,11 @@ class PaginatedSourceRunner:
                 break
 
         elapsed_seconds = self._monotonic_clock() - started_timer
-        combined_result = JobCollectionResult(jobs=tuple(accumulated_jobs))
+        combined_result = JobCollectionResult(
+            jobs=tuple(accumulated_jobs),
+            errors=tuple(accumulated_errors),
+            warnings=tuple(accumulated_warnings),
+        )
         report = SourceSmokeReport.from_collection_result(
             search_request=base_request,
             source=self.source_name,

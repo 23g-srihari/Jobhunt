@@ -22,6 +22,7 @@ from .state import (
     mark_unit_started,
     record_unit_failure,
     record_unit_success,
+    record_unit_throttled,
 )
 
 CollectionClock = Callable[[], datetime]
@@ -116,11 +117,18 @@ class PlannedCollectionService:
             for source_report in report.source_reports
             if source_report.status is SmokeSourceStatus.FAILED
         )
+        throttled_sources = frozenset(
+            source_report.source
+            for source_report in report.source_reports
+            if source_report.status is SmokeSourceStatus.FAILED
+            and source_report.is_throttled
+        )
         self._checkpoint(
             unit_id=unit_id,
             mode=planned_unit.mode,
             completed_sources=completed_sources,
             failed_sources=failed_sources,
+            throttled_sources=throttled_sources,
         )
 
         jobs = tuple(
@@ -143,6 +151,7 @@ class PlannedCollectionService:
                 _summarize_source(planned_unit.unit, source_report)
                 for source_report in report.source_reports
             ),
+            throttled_sources=throttled_sources,
         )
 
     def _checkpoint(
@@ -152,13 +161,23 @@ class PlannedCollectionService:
         mode: CollectionMode,
         completed_sources: frozenset[JobSourceName],
         failed_sources: frozenset[JobSourceName],
+        throttled_sources: frozenset[JobSourceName] = frozenset(),
     ) -> None:
         """Write progress for one finished unit, preserving per-source debt."""
         stored_state = self._state_store.get_state(unit_id)
+        structural_failures = failed_sources - throttled_sources
         if not completed_sources:
-            self._state_store.save_state(
-                record_unit_failure(stored_state, unit_id=unit_id)
+            failed_state = record_unit_failure(
+                stored_state,
+                unit_id=unit_id,
+                failed_sources=structural_failures,
             )
+            if throttled_sources:
+                failed_state = record_unit_throttled(
+                    failed_state,
+                    throttled_sources=throttled_sources,
+                )
+            self._state_store.save_state(failed_state)
             return
 
         if mode is CollectionMode.BOOTSTRAP and self._state_store.is_retired(unit_id):
@@ -166,7 +185,7 @@ class PlannedCollectionService:
             self._state_store.clear_retirement(unit_id)
 
         sources_owing_bootstrap = (
-            failed_sources if mode is CollectionMode.BOOTSTRAP else frozenset()
+            structural_failures if mode is CollectionMode.BOOTSTRAP else frozenset()
         )
         updated_state = record_unit_success(
             stored_state,
@@ -175,6 +194,12 @@ class PlannedCollectionService:
             failed_sources=sources_owing_bootstrap,
             completed_at=self._clock().astimezone(UTC),
         )
+        if throttled_sources and mode is CollectionMode.BOOTSTRAP:
+            updated_state = record_unit_throttled(
+                updated_state,
+                throttled_sources=throttled_sources,
+            )
+
         if mode is CollectionMode.BOOTSTRAP and not updated_state.pending_sources:
             updated_state = mark_unit_bootstrapped(
                 updated_state,

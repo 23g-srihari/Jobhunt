@@ -81,14 +81,16 @@ def record_unit_failure(
     state: SearchUnitState | None,
     *,
     unit_id: str,
-    failed_sources: frozenset[JobSourceName] = frozenset(),
+    failed_sources: frozenset[JobSourceName] | None = None,
 ) -> SearchUnitState:
     """Record a collection run in which no source completed."""
     previous_failures = state.consecutive_failures if state else 0
     failures = dict(state.source_failures) if state else {}
     quarantined = dict(state.quarantined_sources) if state else {}
 
-    target_sources = failed_sources or frozenset(JobSourceName)
+    target_sources = (
+        frozenset(JobSourceName) if failed_sources is None else failed_sources
+    )
     for source in target_sources:
         current_fails = failures.get(source, 0) + 1
         failures[source] = current_fails
@@ -106,6 +108,27 @@ def record_unit_failure(
         source_failures=failures,
         quarantined_sources=quarantined,
         active_run_id=None,
+    )
+
+
+def record_unit_throttled(
+    state: SearchUnitState,
+    *,
+    throttled_sources: frozenset[JobSourceName],
+) -> SearchUnitState:
+    """Record sources that received transient 429 throttles without quarantine."""
+    merged_pending = state.pending_sources | throttled_sources
+    return SearchUnitState(
+        unit_id=state.unit_id,
+        bootstrapped_at=state.bootstrapped_at,
+        last_collected_at=state.last_collected_at,
+        consecutive_failures=state.consecutive_failures,
+        completed_sources=state.completed_sources,
+        pending_sources=merged_pending,
+        last_success_by_source=dict(state.last_success_by_source),
+        source_failures=dict(state.source_failures),
+        quarantined_sources=dict(state.quarantined_sources),
+        active_run_id=state.active_run_id,
     )
 
 

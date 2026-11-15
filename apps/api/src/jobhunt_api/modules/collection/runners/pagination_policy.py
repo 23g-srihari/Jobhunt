@@ -25,6 +25,7 @@ class PaginationTerminationReason(StrEnum):
     PROVIDER_ERROR_PRESERVED = "PROVIDER_ERROR_PRESERVED"
     NO_ORGANIC_JOBS = "NO_ORGANIC_JOBS"
     DUPLICATE_SATURATION_REACHED = "DUPLICATE_SATURATION_REACHED"
+    THROTTLE_BACKOFF = "THROTTLE_BACKOFF"
 
 
 class PaginationPolicy(BaseModel):
@@ -57,8 +58,8 @@ def default_ceiling_generator(
     *,
     rng: Callable[[int, int], int] | None = None,
 ) -> int:
-    """Return an unpredictable randomized page ceiling bounded by crawl mode."""
-    random_int = rng or random.randint
+    """Generate an unpredictable page ceiling within the configured bounds."""
+    chooser = rng or random.randint
     if policy.mode is CollectionMode.BOOTSTRAP:
-        return random_int(policy.bootstrap_min_pages, policy.bootstrap_max_pages)
-    return random_int(policy.incremental_min_pages, policy.incremental_max_pages)
+        return chooser(policy.bootstrap_min_pages, policy.bootstrap_max_pages)
+    return chooser(policy.incremental_min_pages, policy.incremental_max_pages)

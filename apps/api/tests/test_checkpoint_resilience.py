@@ -283,3 +283,235 @@ class TestCheckpointResilience:
         plan = planner.plan([profile])
 
         assert plan.units[0].mode is CollectionMode.BOOTSTRAP
+
+    def test_transient_429_throttle_does_not_quarantine_source(
+        self, tmp_path: Path
+    ) -> None:
+        store = JsonFileCollectionStateStore(tmp_path / "state.json")
+        unit = SearchUnit.from_keywords(
+            SearchKeywords(keywords="Python"),
+            location="Bengaluru",
+            country_code="india",
+        )
+        throttled_indeed = StubSource(
+            JobSourceName.INDEED,
+            JobCollectionResult(
+                errors=(
+                    CollectionError(
+                        category=CollectionErrorCategory.RATE_LIMITED,
+                        message="HTTP 429 Too Many Requests",
+                        retryable=True,
+                    ),
+                )
+            ),
+        )
+        good_linkedin = StubSource(
+            JobSourceName.LINKEDIN,
+            JobCollectionResult(
+                jobs=(
+                    make_discovered_job(
+                        job_link="https://linkedin.com/jobs/view/1",
+                        source=JobSourceName.LINKEDIN,
+                        role="Python",
+                        company="Co",
+                    ),
+                )
+            ),
+        )
+        profile = SearchProfile(
+            name="Python Profile",
+            keywords_list=(SearchKeywords(keywords="Python"),),
+            location="Bengaluru",
+            country_code="india",
+        )
+
+        for step in range(4):
+            run_time = BASE_TIME + timedelta(hours=3 * step)
+            service_at_step = PlannedCollectionService(
+                collectors=[good_linkedin, throttled_indeed],
+                state_store=store,
+                clock=lambda t=run_time: t,
+            )
+            planner_at_step = CollectionPlanner(
+                store, clock=lambda t=run_time: t
+            )
+            service_at_step.execute(planner_at_step.plan([profile]))
+
+        persisted = store.get_state(unit.unit_id)
+        assert persisted is not None
+        assert not persisted.is_source_quarantined(JobSourceName.INDEED)
+        assert persisted.source_failures.get(JobSourceName.INDEED, 0) == 0
+
+    def test_sibling_isolation_and_lookback_debt_auto_recovery(
+        self, tmp_path: Path
+    ) -> None:
+        store = JsonFileCollectionStateStore(tmp_path / "state.json")
+        unit = SearchUnit.from_keywords(
+            SearchKeywords(keywords="Python"),
+            location="Bengaluru",
+            country_code="india",
+        )
+        profile = SearchProfile(
+            name="Python Profile",
+            keywords_list=(SearchKeywords(keywords="Python"),),
+            location="Bengaluru",
+            country_code="india",
+        )
+        linkedin_job = make_discovered_job(
+            job_link="https://linkedin.com/jobs/view/100",
+            source=JobSourceName.LINKEDIN,
+            role="Python",
+            company="Co1",
+        )
+        indeed_job = make_discovered_job(
+            job_link="https://indeed.com/viewjob?jk=200",
+            source=JobSourceName.INDEED,
+            role="Python",
+            company="Co2",
+        )
+        service_c0 = PlannedCollectionService(
+            collectors=[
+                StubSource(
+                    JobSourceName.LINKEDIN,
+                    JobCollectionResult(jobs=(linkedin_job,)),
+                ),
+                StubSource(
+                    JobSourceName.INDEED,
+                    JobCollectionResult(jobs=(indeed_job,)),
+                ),
+            ],
+            state_store=store,
+            clock=lambda: BASE_TIME,
+        )
+        service_c0.execute(
+            CollectionPlanner(store, clock=lambda: BASE_TIME).plan([profile])
+        )
+
+        state_c0 = store.get_state(unit.unit_id)
+        assert state_c0 is not None
+        assert state_c0.last_success_by_source[JobSourceName.LINKEDIN] == BASE_TIME
+        assert state_c0.last_success_by_source[JobSourceName.INDEED] == BASE_TIME
+
+        t_c1 = BASE_TIME + timedelta(hours=3)
+        service_c1 = PlannedCollectionService(
+            collectors=[
+                StubSource(
+                    JobSourceName.LINKEDIN,
+                    JobCollectionResult(jobs=(linkedin_job,)),
+                ),
+                StubSource(
+                    JobSourceName.INDEED,
+                    JobCollectionResult(
+                        errors=(
+                            CollectionError(
+                                category=CollectionErrorCategory.RATE_LIMITED,
+                                message="429 Too Many Requests",
+                            ),
+                        )
+                    ),
+                ),
+            ],
+            state_store=store,
+            clock=lambda: t_c1,
+        )
+        res_c1 = service_c1.execute(
+            CollectionPlanner(store, clock=lambda: t_c1).plan([profile])
+        )
+        assert res_c1.unit_outcomes[0].completed_sources == frozenset(
+            {JobSourceName.LINKEDIN}
+        )
+        assert res_c1.unit_outcomes[0].throttled_sources == frozenset(
+            {JobSourceName.INDEED}
+        )
+        assert len(res_c1.jobs) == 1
+
+        state_c1 = store.get_state(unit.unit_id)
+        assert state_c1 is not None
+        assert state_c1.last_success_by_source[JobSourceName.LINKEDIN] == t_c1
+        assert state_c1.last_success_by_source[JobSourceName.INDEED] == BASE_TIME
+
+        t_c2 = BASE_TIME + timedelta(hours=6)
+        plan_c2 = CollectionPlanner(store, clock=lambda: t_c2).plan([profile])
+        planned_unit = plan_c2.units[0]
+
+        assert planned_unit.hours_old_by_source[JobSourceName.LINKEDIN] == 5
+        assert planned_unit.hours_old_by_source[JobSourceName.INDEED] == 8
+
+        service_c2 = PlannedCollectionService(
+            collectors=[
+                StubSource(
+                    JobSourceName.LINKEDIN,
+                    JobCollectionResult(jobs=(linkedin_job,)),
+                ),
+                StubSource(
+                    JobSourceName.INDEED,
+                    JobCollectionResult(jobs=(indeed_job,)),
+                ),
+            ],
+            state_store=store,
+            clock=lambda: t_c2,
+        )
+        res_c2 = service_c2.execute(plan_c2)
+        assert res_c2.unit_outcomes[0].completed_sources == frozenset(
+            {JobSourceName.LINKEDIN, JobSourceName.INDEED}
+        )
+        state_c2 = store.get_state(unit.unit_id)
+        assert state_c2 is not None
+        assert state_c2.last_success_by_source[JobSourceName.INDEED] == t_c2
+
+    def test_paginated_runner_halts_immediately_on_429_with_throttle_backoff(
+        self,
+    ) -> None:
+        from jobhunt_api.modules.collection.runners import (
+            PaginatedSourceRunner,
+            PaginationPolicy,
+            PaginationTerminationReason,
+        )
+
+        class ThrottlingSource(JobSource):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            @property
+            def source_name(self) -> JobSourceName:
+                return JobSourceName.INDEED
+
+            def collect_jobs(
+                self, search_request: JobSearchRequest
+            ) -> JobCollectionResult:
+                self.calls += 1
+                if self.calls == 1:
+                    jobs = tuple(
+                        make_discovered_job(
+                            job_link=f"https://indeed.com/viewjob?jk={i}",
+                            source=JobSourceName.INDEED,
+                            role="Python",
+                            company="Co",
+                        )
+                        for i in range(20)
+                    )
+                    return JobCollectionResult(jobs=jobs)
+                return JobCollectionResult(
+                    errors=(
+                        CollectionError(
+                            category=CollectionErrorCategory.RATE_LIMITED,
+                            message="HTTP 429 Too Many Requests",
+                        ),
+                    )
+                )
+
+        source = ThrottlingSource()
+        runner = PaginatedSourceRunner(
+            collector=source,
+            policy=PaginationPolicy(mode=CollectionMode.BOOTSTRAP),
+            ceiling_generator=lambda: 10,
+        )
+        request = JobSearchRequest(
+            role="Python", location="Bengaluru", hours_old=24
+        )
+        report, reason, _pages = runner.paginate(request)
+
+        assert reason is PaginationTerminationReason.THROTTLE_BACKOFF
+        assert source.calls == 2
+        assert len(report.jobs) == 20
+        assert report.is_throttled
