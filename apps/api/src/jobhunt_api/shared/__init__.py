@@ -7,6 +7,8 @@ from .jitter import (
     default_page_flip_jitter,
     default_platform_breather_jitter,
     gaussian_jitter,
+    human_reading_pause_jitter,
+    interruptible_sleep,
     progressive_milestone_breather_jitter,
     progressive_page_flip_jitter,
 )
@@ -19,6 +21,8 @@ __all__ = [
     "default_page_flip_jitter",
     "default_platform_breather_jitter",
     "gaussian_jitter",
+    "human_reading_pause_jitter",
+    "interruptible_sleep",
     "progressive_milestone_breather_jitter",
     "progressive_page_flip_jitter",
     "utc_now",

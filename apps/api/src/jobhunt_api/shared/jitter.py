@@ -1,7 +1,9 @@
 """Gaussian jitter generators for unpredictable human-like pacing."""
 
 import random
+import time
 from collections.abc import Callable
+from time import perf_counter
 
 JitterGenerator = Callable[[], float]
 
@@ -53,6 +55,16 @@ def default_micro_breather_jitter() -> float:
     )
 
 
+def human_reading_pause_jitter() -> float:
+    """Generate an occasional 25s human reading pause (20.0s to 30.0s)."""
+    return gaussian_jitter(
+        mean=25.0,
+        std_dev=3.0,
+        min_floor=20.0,
+        max_ceiling=30.0,
+    )
+
+
 def progressive_page_flip_jitter(page: int = 1) -> float:
     """Generate human fatigue page delay: faster early, slower deeper."""
     if page <= 5:
@@ -67,3 +79,25 @@ def progressive_milestone_breather_jitter(page: int = 6) -> float:
     if page <= 10:
         return gaussian_jitter(mean=26.0, std_dev=4.0, min_floor=20.0, max_ceiling=35.0)
     return gaussian_jitter(mean=45.0, std_dev=6.0, min_floor=35.0, max_ceiling=55.0)
+
+
+def interruptible_sleep(
+    total_seconds: float,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
+    poll_interval: float = 0.1,
+    sleep_fn: Callable[[float], None] | None = None,
+    clock_fn: Callable[[], float] = perf_counter,
+) -> bool:
+    """Sleep in small intervals; abort immediately if cancellation is requested."""
+    if total_seconds <= 0.0:
+        return True
+    actual_sleep = sleep_fn if sleep_fn is not None else time.sleep
+    deadline = clock_fn() + total_seconds
+    while True:
+        if should_cancel is not None and should_cancel():
+            return False
+        remaining = deadline - clock_fn()
+        if remaining <= 0.0:
+            return True
+        actual_sleep(min(poll_interval, remaining))

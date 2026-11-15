@@ -1,5 +1,11 @@
 """Multi-source collection runners, reporting, and pagination."""
 
+from .browser_headers import (
+    BrowserFingerprintProfile,
+    FingerprintRotator,
+    build_browser_profile,
+    build_platform_headers,
+)
 from .paginated_runner import PaginatedSourceRunner
 from .pagination_policy import (
     PaginationPacing,
@@ -15,6 +21,8 @@ from .runner import (
 )
 
 __all__ = [
+    "BrowserFingerprintProfile",
+    "FingerprintRotator",
     "PaginatedSourceRunner",
     "PaginationPacing",
     "PaginationPolicy",
@@ -23,7 +31,9 @@ __all__ = [
     "SmokeSourceStatus",
     "SourceSmokeReport",
     "SourceSmokeRunner",
+    "build_browser_profile",
     "build_default_smoke_runner",
+    "build_platform_headers",
     "build_role_smoke_report",
     "default_ceiling_generator",
 ]
