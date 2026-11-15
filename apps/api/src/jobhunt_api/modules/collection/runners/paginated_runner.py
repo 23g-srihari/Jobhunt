@@ -1,6 +1,7 @@
 """Orchestrate bounded, human-paced multi-page collection for one job source."""
 
-from collections.abc import Callable
+import inspect
+from collections.abc import Callable, Container
 
 from ..contracts import (
     DiscoveredJobPosting,
@@ -16,6 +17,15 @@ from .pagination_policy import (
     default_ceiling_generator,
 )
 from .reporting import SourceSmokeReport
+
+
+def _invoke_jitter(jitter_fn: Callable[..., float], page: int) -> float:
+    """Invoke either a 0-arg or 1-arg page-aware jitter callable."""
+    try:
+        sig = inspect.signature(jitter_fn)
+        return jitter_fn(page) if len(sig.parameters) > 0 else jitter_fn()
+    except ValueError, TypeError:
+        return jitter_fn()
 
 
 class PaginatedSourceRunner:
@@ -53,13 +63,17 @@ class PaginatedSourceRunner:
         return self._ceiling
 
     def paginate(
-        self, base_request: JobSearchRequest
+        self,
+        base_request: JobSearchRequest,
+        *,
+        known_job_ids: Container[str] | None = None,
     ) -> tuple[SourceSmokeReport, PaginationTerminationReason, int]:
         """Collect pages up to target ceiling or until early-exit invariant is met."""
         started_timer = self._monotonic_clock()
         accumulated_jobs: list[DiscoveredJobPosting] = []
         seen_job_ids: set[str] = set()
         pages_crawled = 0
+        consecutive_saturated_pages = 0
         final_reason = PaginationTerminationReason.CEILING_REACHED
 
         for page in range(self._ceiling):
@@ -91,6 +105,12 @@ class PaginatedSourceRunner:
                 pages_crawled += 1
                 break
 
+            consecutive_saturated_pages = self._track_duplicate_saturation(
+                jobs_on_page=jobs_on_page,
+                known_job_ids=known_job_ids,
+                current_consecutive=consecutive_saturated_pages,
+            )
+
             organic_jobs = [j for j in jobs_on_page if j.job_id not in seen_job_ids]
             if not organic_jobs:
                 final_reason = (
@@ -107,6 +127,13 @@ class PaginatedSourceRunner:
 
             pages_crawled += 1
 
+            if (
+                consecutive_saturated_pages
+                >= self._policy.consecutive_saturated_pages_threshold
+            ):
+                final_reason = PaginationTerminationReason.DUPLICATE_SATURATION_REACHED
+                break
+
             if len(jobs_on_page) < self._policy.sub_page_threshold:
                 final_reason = PaginationTerminationReason.SUB_PAGE_THRESHOLD_REACHED
                 break
@@ -121,13 +148,30 @@ class PaginatedSourceRunner:
         )
         return report, final_reason, pages_crawled
 
+    def _track_duplicate_saturation(
+        self,
+        *,
+        jobs_on_page: tuple[DiscoveredJobPosting, ...],
+        known_job_ids: Container[str] | None,
+        current_consecutive: int,
+    ) -> int:
+        """Count consecutive pages with historical duplicate ratio >= threshold."""
+        if known_job_ids is None or len(jobs_on_page) < self._policy.sub_page_threshold:
+            return 0
+
+        dup_count = sum(1 for j in jobs_on_page if j.job_id in known_job_ids)
+        dup_ratio = dup_count / len(jobs_on_page)
+        if dup_ratio >= self._policy.duplicate_saturation_threshold:
+            return current_consecutive + 1
+        return 0
+
     def _apply_inter_page_delay(self, current_page: int) -> None:
         """Apply a micro-breather at batch milestones or Gaussian page-flip delay."""
         if current_page % self._policy.batch_milestone_interval == 0:
-            breather = self._micro_breather_jitter()
+            breather = _invoke_jitter(self._micro_breather_jitter, current_page)
             if breather > 0.0:
                 self._sleep_fn(breather)
         else:
-            delay = self._page_jitter()
+            delay = _invoke_jitter(self._page_jitter, current_page)
             if delay > 0.0:
                 self._sleep_fn(delay)

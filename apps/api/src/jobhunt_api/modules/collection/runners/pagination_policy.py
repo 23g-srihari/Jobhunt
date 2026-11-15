@@ -12,7 +12,7 @@ from ..planning.models import CollectionMode
 
 CeilingGenerator = Callable[[], int]
 SleepFn = Callable[[float], None]
-JitterFn = Callable[[], float]
+JitterFn = Callable[[int], float] | Callable[[], float]
 
 
 class PaginationTerminationReason(StrEnum):
@@ -24,6 +24,7 @@ class PaginationTerminationReason(StrEnum):
     LOOP_MIRROR_DETECTED = "LOOP_MIRROR_DETECTED"
     PROVIDER_ERROR_PRESERVED = "PROVIDER_ERROR_PRESERVED"
     NO_ORGANIC_JOBS = "NO_ORGANIC_JOBS"
+    DUPLICATE_SATURATION_REACHED = "DUPLICATE_SATURATION_REACHED"
 
 
 class PaginationPolicy(BaseModel):
@@ -37,6 +38,8 @@ class PaginationPolicy(BaseModel):
     incremental_max_pages: int = Field(default=12, ge=1)
     sub_page_threshold: int = Field(default=5, ge=0)
     batch_milestone_interval: int = Field(default=6, ge=2)
+    duplicate_saturation_threshold: float = Field(default=0.90, ge=0.0, le=1.0)
+    consecutive_saturated_pages_threshold: int = Field(default=2, ge=1)
 
 
 @dataclass(frozen=True, slots=True)
