@@ -51,7 +51,7 @@ class LogEventBroadcaster:
         ]
         return filtered[:limit]
 
-    async def subscribe(self) -> AsyncGenerator[LogEvent, None]:
+    async def subscribe(self) -> AsyncGenerator[LogEvent]:
         """Register a new streaming subscriber and yield live events."""
         queue: asyncio.Queue[LogEvent] = asyncio.Queue(
             maxsize=DEFAULT_SUBSCRIBER_QUEUE_SIZE

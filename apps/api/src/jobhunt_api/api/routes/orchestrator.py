@@ -116,16 +116,4 @@ def get_discovered_jobs(
     limit: int = Query(default=100, ge=1, le=500),
 ) -> list[dict[str, object]]:
     """Query recent discovered jobs from SQLite."""
-    with repo._db_path.open("rb"):
-        pass  # Path check
-    query = (
-        "SELECT job_id, source, role, company, location, job_link, "
-        "direct_job_link, date_posted, is_remote, collected_at, "
-        "matched_resume, match_score, sheets_synced "
-        "FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?"
-    )
-    from ...modules.collection.storage.database import get_connection
-
-    with get_connection(repo.db_path) as conn:
-        cursor = conn.execute(query, (limit,))
-        return [dict(row) for row in cursor.fetchall()]
+    return repo.get_jobs(limit=limit)

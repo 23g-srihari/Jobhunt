@@ -56,6 +56,18 @@ class JobHuntRepository:
             conn.commit()
         return len(jobs)
 
+    def get_jobs(self, limit: int = 100) -> list[dict[str, object]]:
+        """Retrieve recent discovered jobs ordered by collection timestamp."""
+        query = """
+        SELECT job_id, source, role, company, location, job_link,
+               direct_job_link, date_posted, is_remote, collected_at,
+               matched_resume, match_score, sheets_synced
+        FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?
+        """
+        with get_connection(self._db_path) as conn:
+            cursor = conn.execute(query, (limit,))
+            return [dict(row) for row in cursor.fetchall()]
+
     def save_log(
         self,
         *,

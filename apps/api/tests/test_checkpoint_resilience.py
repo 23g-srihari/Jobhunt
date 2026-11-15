@@ -332,9 +332,7 @@ class TestCheckpointResilience:
                 state_store=store,
                 clock=lambda t=run_time: t,
             )
-            planner_at_step = CollectionPlanner(
-                store, clock=lambda t=run_time: t
-            )
+            planner_at_step = CollectionPlanner(store, clock=lambda t=run_time: t)
             service_at_step.execute(planner_at_step.plan([profile]))
 
         persisted = store.get_state(unit.unit_id)
@@ -506,9 +504,7 @@ class TestCheckpointResilience:
             policy=PaginationPolicy(mode=CollectionMode.BOOTSTRAP),
             ceiling_generator=lambda: 10,
         )
-        request = JobSearchRequest(
-            role="Python", location="Bengaluru", hours_old=24
-        )
+        request = JobSearchRequest(role="Python", location="Bengaluru", hours_old=24)
         report, reason, _pages = runner.paginate(request)
 
         assert reason is PaginationTerminationReason.THROTTLE_BACKOFF

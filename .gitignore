@@ -20,7 +20,3 @@ data/
 # Documentation and notes
 *.md
 **/*.md
-
-# Demo and scratch scripts
-scripts/
-**/scripts/
