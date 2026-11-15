@@ -12,6 +12,10 @@ dist/
 .coverage
 htmlcov/
 .jobhunt/
+data/
+*.db
+*.db-wal
+*.db-shm
 
 # Documentation and notes
 *.md
