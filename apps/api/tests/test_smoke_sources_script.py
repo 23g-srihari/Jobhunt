@@ -11,7 +11,7 @@ from jobhunt_api.modules.collection.contracts import (
     JobSearchRequest,
     JobSourceName,
 )
-from jobhunt_api.modules.collection.smoke.reporting import (
+from jobhunt_api.modules.collection.runners.reporting import (
     SmokeRunReport,
     SourceSmokeReport,
 )

@@ -11,7 +11,7 @@ from ...modules.collection.contracts import (
     SearchProfileResponse,
     SearchProfileUpdate,
 )
-from ...modules.collection.search_profile.service import SearchProfileService
+from ...modules.collection.profiles.service import SearchProfileService
 
 router = APIRouter(prefix="/api/search-profiles", tags=["search-profiles"])
 

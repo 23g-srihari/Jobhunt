@@ -1,7 +1,6 @@
 """Controlled multi-source smoke runner behavior without network requests."""
 
 from datetime import UTC, datetime
-from time import sleep
 
 import pytest
 
@@ -13,8 +12,8 @@ from jobhunt_api.modules.collection.contracts import (
     JobSourceName,
 )
 from jobhunt_api.modules.collection.job_source import JobSource
-from jobhunt_api.modules.collection.smoke.reporting import SmokeSourceStatus
-from jobhunt_api.modules.collection.smoke.runner import (
+from jobhunt_api.modules.collection.runners.reporting import SmokeSourceStatus
+from jobhunt_api.modules.collection.runners.runner import (
     SourceSmokeRunner,
     build_default_smoke_runner,
     build_role_smoke_report,
@@ -35,13 +34,13 @@ class FakeJobSource(JobSource):
         self,
         source_name: JobSourceName,
         result: JobCollectionResult | None = None,
-        delay_seconds: float = 0,
         exception: Exception | None = None,
+        recorder: list[str] | None = None,
     ) -> None:
         self._source_name = source_name
         self._result = result or JobCollectionResult()
-        self._delay_seconds = delay_seconds
         self._exception = exception
+        self._recorder = recorder
 
     @property
     def source_name(self) -> JobSourceName:
@@ -49,21 +48,31 @@ class FakeJobSource(JobSource):
 
     def collect_jobs(self, search_request: JobSearchRequest) -> JobCollectionResult:
         self.last_search_request = search_request
-        sleep(self._delay_seconds)
+        if self._recorder is not None:
+            self._recorder.append(f"collect_{self._source_name.value}")
         if self._exception:
             raise self._exception
         return self._result
 
 
-def test_distinct_sources_run_concurrently_and_preserve_result_order() -> None:
-    delay_seconds = 0.05
+def test_sources_run_sequentially_with_breathers_and_preserve_order() -> None:
+    call_order: list[str] = []
+    sleeps: list[float] = []
+
+    def fake_sleep(duration: float) -> None:
+        call_order.append(f"sleep_{duration}")
+        sleeps.append(duration)
+
+    jitter_values = [14.5, 17.2]
     runner = SourceSmokeRunner(
         collectors=(
-            FakeJobSource(JobSourceName.LINKEDIN, delay_seconds=delay_seconds),
-            FakeJobSource(JobSourceName.INDEED, delay_seconds=delay_seconds),
-            FakeJobSource(JobSourceName.NAUKRI, delay_seconds=delay_seconds),
+            FakeJobSource(JobSourceName.LINKEDIN, recorder=call_order),
+            FakeJobSource(JobSourceName.INDEED, recorder=call_order),
+            FakeJobSource(JobSourceName.NAUKRI, recorder=call_order),
         ),
         collection_clock=lambda: FIXED_TIME,
+        sleep_fn=fake_sleep,
+        breather_jitter=lambda: jitter_values.pop(0),
     )
 
     report = runner.run(SEARCH_REQUEST)
@@ -73,8 +82,30 @@ def test_distinct_sources_run_concurrently_and_preserve_result_order() -> None:
         JobSourceName.INDEED,
         JobSourceName.NAUKRI,
     ]
-    assert report.elapsed_seconds < delay_seconds * 3
+    assert call_order == [
+        "collect_linkedin",
+        "sleep_14.5",
+        "collect_indeed",
+        "sleep_17.2",
+        "collect_naukri",
+    ]
+    assert sleeps == [14.5, 17.2]
     assert report.completed_source_count == 3
+
+
+def test_single_source_run_does_not_trigger_breather_sleep() -> None:
+    sleeps: list[float] = []
+
+    runner = SourceSmokeRunner(
+        collectors=(FakeJobSource(JobSourceName.LINKEDIN),),
+        sleep_fn=sleeps.append,
+        breather_jitter=15.0,
+    )
+
+    report = runner.run(SEARCH_REQUEST)
+
+    assert len(report.source_reports) == 1
+    assert not sleeps
 
 
 def test_one_failing_source_does_not_erase_other_sources() -> None:
@@ -195,7 +226,7 @@ def test_role_smoke_builder_forwards_description_enrichment_choice(
 
 
 def test_default_composition_contains_each_approved_source_once() -> None:
-    runner = build_default_smoke_runner()
+    runner = build_default_smoke_runner(breather_jitter=0.0)
 
     source_names = {collector.source_name for collector in runner._collectors}
     assert source_names == {

@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from jobhunt_api.api.app import create_app
-from jobhunt_api.modules.collection.search_profile.service import SearchProfileService
+from jobhunt_api.modules.collection.profiles.service import SearchProfileService
 
 
 @pytest.fixture

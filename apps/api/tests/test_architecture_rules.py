@@ -9,7 +9,9 @@ MAXIMUM_SOURCE_LINES = 350
 MAXIMUM_DOCSTRING_LINES = 5
 MAXIMUM_FUNCTION_STATEMENTS = 30
 MAXIMUM_PARAMETERS = 5
-FORBIDDEN_DOMAIN_IMPORTS = frozenset({"fastapi", "pandas", "jobspy", "boto3"})
+FORBIDDEN_DOMAIN_IMPORTS = frozenset(
+    {"fastapi", "pandas", "jobspy", "boto3", "supabase"}
+)
 
 DocumentedNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 

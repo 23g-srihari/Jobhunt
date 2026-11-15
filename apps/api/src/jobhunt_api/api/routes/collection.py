@@ -7,6 +7,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ...config import settings
+from ...modules.collection.adapters.jobspy import JobSpyPatchManager
+from ...modules.collection.contracts import JobSourceName
 from ...modules.collection.job_source import JobSource
 from ...modules.collection.planning import (
     CollectionPlan,
@@ -14,10 +16,14 @@ from ...modules.collection.planning import (
     CollectionStateStore,
     PlannedCollectionService,
 )
-from ...modules.collection.search_profile.service import SearchProfileService
+from ...modules.collection.profiles.service import SearchProfileService
 from ..schemas.collection import (
     CollectionPlanResponse,
     CollectionResponse,
+    PatchUpgradeRequest,
+    PatchUpgradeResponse,
+    SourceQuarantineView,
+    SourcesQuarantineStatusResponse,
     plan_response,
     to_search_profile,
     unit_summary,
@@ -120,4 +126,104 @@ def collect_jobs_for_profile(
             summary for unit in units for summary in unit.source_summaries
         ],
         jobs=list(result.jobs),
+    )
+
+
+@router.get(
+    "/sources/status",
+    response_model=SourcesQuarantineStatusResponse,
+    status_code=HTTPStatus.OK,
+    summary="Get quarantine and health status for all job sources",
+)
+def get_sources_status(
+    state_store: StateStoreDep,
+    collectors: CollectorsDep,
+) -> SourcesQuarantineStatusResponse:
+    """Return health posture and library version for each job source."""
+    manager = JobSpyPatchManager(state_store=state_store, collectors=collectors)
+    statuses = manager.get_sources_status()
+    version = manager.get_installed_version()
+    return SourcesQuarantineStatusResponse(
+        sources=[
+            SourceQuarantineView(
+                source=status.source.value,
+                is_quarantined=status.is_quarantined,
+                reason=status.reason,
+                failures=status.failures,
+            )
+            for status in statuses
+        ],
+        jobspy_version=version,
+    )
+
+
+@router.post(
+    "/sources/upgrade-and-verify",
+    response_model=PatchUpgradeResponse,
+    status_code=HTTPStatus.OK,
+    summary="Upgrade python-jobspy and verify sources with probe",
+)
+def upgrade_and_verify_sources(
+    state_store: StateStoreDep,
+    collectors: CollectorsDep,
+    body: PatchUpgradeRequest | None = None,
+) -> PatchUpgradeResponse:
+    """Upgrade python-jobspy, compare versions, and un-quarantine upon probe success."""
+    request_data = body or PatchUpgradeRequest()
+    target_source: JobSourceName | None = None
+    if request_data.source:
+        try:
+            target_source = JobSourceName(request_data.source.lower())
+        except ValueError as err:
+            raise HTTPException(
+                status_code=HTTPStatus.BAD_REQUEST,
+                detail=f"Unknown source '{request_data.source}'.",
+            ) from err
+
+    manager = JobSpyPatchManager(state_store=state_store, collectors=collectors)
+    result = manager.upgrade_and_verify(
+        source=target_source, force_probe=request_data.force_probe
+    )
+    return PatchUpgradeResponse(
+        status=result.status.value,
+        previous_version=result.previous_version,
+        current_version=result.current_version,
+        source=result.source.value if result.source else None,
+        quarantine_cleared=result.quarantine_cleared,
+        units_unquarantined=result.units_unquarantined,
+        message=result.message,
+    )
+
+
+@router.post(
+    "/sources/{source_name}/upgrade-and-verify",
+    response_model=PatchUpgradeResponse,
+    status_code=HTTPStatus.OK,
+    summary="Upgrade python-jobspy and verify a specific source",
+)
+def upgrade_and_verify_specific_source(
+    source_name: str,
+    state_store: StateStoreDep,
+    collectors: CollectorsDep,
+    force_probe: bool = False,
+) -> PatchUpgradeResponse:
+    """Upgrade python-jobspy and probe one source to restore it."""
+    try:
+        source = JobSourceName(source_name.lower())
+    except ValueError as err:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail=f"Unknown source '{source_name}'.",
+        ) from err
+
+    manager = JobSpyPatchManager(state_store=state_store, collectors=collectors)
+    result = manager.upgrade_and_verify(source=source, force_probe=force_probe)
+    return PatchUpgradeResponse(
+        status=result.status.value,
+        previous_version=result.previous_version,
+        current_version=result.current_version,
+        source=result.source.value if result.source else None,
+        quarantine_cleared=result.quarantine_cleared,
+        units_unquarantined=result.units_unquarantined,
+        message=result.message,
     )

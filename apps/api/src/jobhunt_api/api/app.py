@@ -13,7 +13,7 @@ from ..modules.collection.planning import (
     CollectionStateStore,
     InMemoryCollectionStateStore,
 )
-from ..modules.collection.search_profile.service import SearchProfileService
+from ..modules.collection.profiles.service import SearchProfileService
 
 
 def create_app(

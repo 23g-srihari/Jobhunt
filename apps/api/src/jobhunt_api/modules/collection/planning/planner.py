@@ -49,11 +49,7 @@ class CollectionPlanner:
         return CollectionPlan(planned_at=planned_at, units=planned_units)
 
     def synchronize_retirements(self, profiles: Sequence[SearchProfile]) -> None:
-        """Mark every known unit that no profile references any more.
-
-        WHY: Retirement means gone from every profile, so the sweep must receive
-            all profiles to avoid retiring paused keywords prematurely.
-        """
+        """Mark every known unit that no profile references any more."""
         referenced_unit_ids = {
             unit.unit_id for unit in _all_units(profiles, active_only=False)
         }
@@ -64,7 +60,8 @@ class CollectionPlanner:
     def _plan_unit(self, unit: SearchUnit, planned_at: datetime) -> PlannedUnit:
         state = self._state_store.get_state(unit.unit_id)
         if self._requires_bootstrap(unit, state):
-            sources = self._bootstrap_sources(unit, state)
+            raw_sources = self._bootstrap_sources(unit, state)
+            sources, paused = self._filter_quarantined_sources(raw_sources, state)
             return PlannedUnit(
                 unit=unit,
                 mode=CollectionMode.BOOTSTRAP,
@@ -73,20 +70,48 @@ class CollectionPlanner:
                 hours_old_by_source={
                     source: self._settings.bootstrap_window_hours for source in sources
                 },
+                paused_reasons=paused,
             )
+        raw_sources = frozenset(JobSourceName)
+        sources, paused = self._filter_quarantined_sources(raw_sources, state)
         return PlannedUnit(
             unit=unit,
             mode=CollectionMode.INCREMENTAL,
             planned_at=planned_at,
-            sources_to_collect=frozenset(JobSourceName),
+            sources_to_collect=sources,
             hours_old_by_source={
                 source: self._incremental_lookback_hours(
                     planned_at,
                     self._source_watermark(state, source),
                 )
-                for source in JobSourceName
+                for source in sources
             },
+            paused_reasons=paused,
         )
+
+    def _filter_quarantined_sources(
+        self,
+        sources: frozenset[JobSourceName],
+        state: SearchUnitState | None,
+    ) -> tuple[frozenset[JobSourceName], dict[JobSourceName, str]]:
+        if state is None:
+            return sources, {}
+        active: list[JobSourceName] = []
+        paused: dict[JobSourceName, str] = {}
+        for source in sorted(sources):
+            if state.is_source_quarantined(source):
+                reason = state.quarantined_sources[source]
+                fails = state.source_failures.get(source, 0)
+                paused[source] = (
+                    f"Quarantined: {reason} ({fails} consecutive failures). "
+                    "Paused until library update or manual health-check."
+                )
+            else:
+                active.append(source)
+        if not active:
+            first_source = min(sources, key=lambda s: s.value)
+            return frozenset({first_source}), paused
+        return frozenset(active), paused
 
     def _requires_bootstrap(
         self,

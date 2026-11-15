@@ -11,7 +11,7 @@ from jobhunt_api.modules.collection.contracts import (
     SearchProfileResponse,
     SearchProfileUpdate,
 )
-from jobhunt_api.modules.collection.search_profile.service import SearchProfileService
+from jobhunt_api.modules.collection.profiles.service import SearchProfileService
 
 
 def test_search_keywords_normalizes_comma_separated_terms() -> None:

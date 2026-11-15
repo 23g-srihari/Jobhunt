@@ -37,7 +37,7 @@ from jobhunt_api.modules.collection.planning import (
     record_unit_failure,
     record_unit_success,
 )
-from jobhunt_api.modules.collection.search_profile.service import SearchProfileService
+from jobhunt_api.modules.collection.profiles.service import SearchProfileService
 from tests.test_collection_contracts import make_discovered_job
 
 BASE_TIME = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)

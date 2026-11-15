@@ -1,9 +1,13 @@
-"""Collection progress: port, in-memory implementation, and pure transitions."""
+"""Collection progress: port, implementations, and pure transitions."""
 
+from .file import JsonFileCollectionStateStore
+from .lock import ProcessAlreadyRunningError, acquire_process_lock
 from .memory import InMemoryCollectionStateStore
 from .port import CollectionStateStore
 from .transitions import (
+    clear_source_quarantine,
     mark_unit_bootstrapped,
+    mark_unit_started,
     record_unit_failure,
     record_unit_success,
 )
@@ -11,7 +15,12 @@ from .transitions import (
 __all__ = [
     "CollectionStateStore",
     "InMemoryCollectionStateStore",
+    "JsonFileCollectionStateStore",
+    "ProcessAlreadyRunningError",
+    "acquire_process_lock",
+    "clear_source_quarantine",
     "mark_unit_bootstrapped",
+    "mark_unit_started",
     "record_unit_failure",
     "record_unit_success",
 ]

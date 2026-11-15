@@ -7,8 +7,8 @@ from ..contracts import DiscoveredJobPosting, JobSearchRequest
 from ..contracts.sources import JobSourceName
 from ..deduplication.service import deduplicate_job_batch
 from ..job_source import JobSource
-from ..smoke.reporting import SmokeSourceStatus, SourceSmokeReport
-from ..smoke.runner import SourceSmokeRunner
+from ..runners.reporting import SmokeSourceStatus, SourceSmokeReport
+from ..runners.runner import SourceSmokeRunner
 from .models import CollectionMode, CollectionPlan, PlannedUnit, SearchUnit
 from .outcomes import (
     PlannedCollectionResult,
@@ -19,6 +19,7 @@ from .outcomes import (
 from .state import (
     CollectionStateStore,
     mark_unit_bootstrapped,
+    mark_unit_started,
     record_unit_failure,
     record_unit_success,
 )
@@ -44,15 +45,18 @@ class PlannedCollectionService:
         self,
         plan: CollectionPlan,
         *,
+        run_id: str | None = None,
         results_wanted: int = 20,
         fetch_descriptions: bool = False,
     ) -> PlannedCollectionResult:
         """Execute every planned unit and deduplicate the pooled jobs."""
+        effective_run_id = run_id or plan.run_id
         unit_outcomes: list[PlannedUnitOutcome] = []
         collected_jobs: list[DiscoveredJobPosting] = []
         for planned_unit in plan.units:
             outcome = self._execute_unit(
                 planned_unit,
+                run_id=effective_run_id,
                 results_wanted=results_wanted,
                 fetch_descriptions=fetch_descriptions,
             )
@@ -72,15 +76,23 @@ class PlannedCollectionService:
             jobs=deduplicated_jobs,
             total_raw=len(collected_jobs),
             duplicate_count=deduplication.duplicate_count,
+            run_id=effective_run_id,
         )
 
     def _execute_unit(
         self,
         planned_unit: PlannedUnit,
         *,
+        run_id: str,
         results_wanted: int,
         fetch_descriptions: bool,
     ) -> PlannedUnitOutcome:
+        unit_id = planned_unit.unit.unit_id
+        stored_state = self._state_store.get_state(unit_id)
+        self._state_store.save_state(
+            mark_unit_started(stored_state, unit_id=unit_id, run_id=run_id)
+        )
+
         requests = {
             source: JobSearchRequest(
                 role=planned_unit.unit.search_term,
@@ -105,7 +117,7 @@ class PlannedCollectionService:
             if source_report.status is SmokeSourceStatus.FAILED
         )
         self._checkpoint(
-            unit_id=planned_unit.unit.unit_id,
+            unit_id=unit_id,
             mode=planned_unit.mode,
             completed_sources=completed_sources,
             failed_sources=failed_sources,

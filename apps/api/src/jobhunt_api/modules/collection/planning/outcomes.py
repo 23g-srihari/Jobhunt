@@ -58,10 +58,16 @@ class PlannedCollectionResult:
     jobs: tuple[DiscoveredJobPosting, ...]
     total_raw: int
     duplicate_count: int
+    run_id: str | None = None
+
+    @property
+    def effective_run_id(self) -> str:
+        return self.run_id or self.plan.run_id
 
     def __repr__(self) -> str:
         return (
             f"PlannedCollectionResult("
+            f"run_id='{self.effective_run_id}', "
             f"units={len(self.unit_outcomes)}, "
             f"jobs={len(self.jobs)}, "
             f"raw={self.total_raw}, "

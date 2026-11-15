@@ -86,6 +86,41 @@ class CollectionResponse(BaseModel):
     model_config = {"arbitrary_types_allowed": True}
 
 
+class SourceQuarantineView(BaseModel):
+    """Quarantine status of one job source for API display."""
+
+    source: str
+    is_quarantined: bool
+    reason: str | None = None
+    failures: int = 0
+
+
+class SourcesQuarantineStatusResponse(BaseModel):
+    """Aggregate sources status and installed JobSpy version."""
+
+    sources: list[SourceQuarantineView]
+    jobspy_version: str
+
+
+class PatchUpgradeRequest(BaseModel):
+    """Optional source and force flag for library upgrade and verification."""
+
+    source: str | None = None
+    force_probe: bool = False
+
+
+class PatchUpgradeResponse(BaseModel):
+    """Outcome of JobSpy upgrade and probe attempt."""
+
+    status: str
+    previous_version: str
+    current_version: str
+    source: str | None = None
+    quarantine_cleared: bool
+    units_unquarantined: int
+    message: str
+
+
 def to_search_profile(response: SearchProfileResponse) -> SearchProfile:
     """Rebuild the domain profile from its stored response."""
     return SearchProfile(

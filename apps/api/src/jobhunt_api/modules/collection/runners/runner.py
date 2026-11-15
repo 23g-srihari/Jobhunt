@@ -1,13 +1,10 @@
-"""Controlled multi-source smoke runner; no scheduler or durable crawl state."""
+"""Controlled sequential multi-source runner with polite breathers."""
 
+import time
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from time import perf_counter
 
-from ..adapters.jobspy.indeed.collector import IndeedJobCollector
-from ..adapters.jobspy.linkedin.collector import LinkedInJobCollector
-from ..adapters.jobspy.naukri.collector import NaukriJobCollector
 from ..contracts import (
     CollectionError,
     CollectionErrorCategory,
@@ -20,10 +17,12 @@ from .reporting import SmokeRunReport, SourceSmokeReport
 
 CollectionClock = Callable[[], datetime]
 MonotonicClock = Callable[[], float]
+SleepFunction = Callable[[float], None]
+JitterGenerator = Callable[[], float]
 
 
 class SourceSmokeRunner:
-    """Run one role across distinct sources with bounded concurrency."""
+    """Run one search request sequentially across sources with polite breathers."""
 
     def __init__(
         self,
@@ -31,10 +30,17 @@ class SourceSmokeRunner:
         *,
         collection_clock: CollectionClock | None = None,
         monotonic_clock: MonotonicClock = perf_counter,
+        sleep_fn: SleepFunction = time.sleep,
+        breather_jitter: JitterGenerator | float = 0.0,
     ) -> None:
         self._collectors = tuple(collectors)
         self._collection_clock = collection_clock or (lambda: datetime.now(UTC))
         self._monotonic_clock = monotonic_clock
+        self._sleep_fn = sleep_fn
+        if callable(breather_jitter):
+            self._breather_jitter = breather_jitter
+        else:
+            self._breather_jitter = lambda: float(breather_jitter)
         source_names = [collector.source_name for collector in self._collectors]
         if not self._collectors:
             raise ValueError("At least one source collector is required.")
@@ -58,7 +64,7 @@ class SourceSmokeRunner:
         self,
         requests: Mapping[JobSourceName, JobSearchRequest],
     ) -> SmokeRunReport:
-        """Run each requested source with its own search window."""
+        """Run each requested source sequentially with a breather between sources."""
         selected_collectors = tuple(
             collector
             for collector in self._collectors
@@ -66,21 +72,20 @@ class SourceSmokeRunner:
         )
         started_at = self._collection_clock()
         started_timer = self._monotonic_clock()
-        max_workers = len(selected_collectors)
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            source_reports = tuple(
-                executor.map(
-                    lambda collector: self._collect_source(
-                        collector,
-                        requests[collector.source_name],
-                    ),
-                    selected_collectors,
-                )
-            )
+        reports: list[SourceSmokeReport] = []
+
+        for index, collector in enumerate(selected_collectors):
+            if index > 0:
+                delay = self._breather_jitter()
+                if delay > 0.0:
+                    self._sleep_fn(delay)
+            report = self._collect_source(collector, requests[collector.source_name])
+            reports.append(report)
+
         return SmokeRunReport(
             started_at=started_at,
             elapsed_seconds=round(self._monotonic_clock() - started_timer, 3),
-            source_reports=source_reports,
+            source_reports=tuple(reports),
         )
 
     def _select_collectors(
@@ -122,14 +127,27 @@ class SourceSmokeRunner:
         )
 
 
-def build_default_smoke_runner() -> SourceSmokeRunner:
-    """Compose the three approved JobSpy sources for manual smoke runs."""
+def build_default_smoke_runner(
+    breather_jitter: JitterGenerator | float | None = None,
+) -> SourceSmokeRunner:
+    """Compose the three approved JobSpy sources for sequential runs."""
+    from ....shared.jitter import default_platform_breather_jitter
+    from ..adapters.jobspy.indeed.collector import IndeedJobCollector
+    from ..adapters.jobspy.linkedin.collector import LinkedInJobCollector
+    from ..adapters.jobspy.naukri.collector import NaukriJobCollector
+
+    active_jitter = (
+        breather_jitter
+        if breather_jitter is not None
+        else default_platform_breather_jitter
+    )
     return SourceSmokeRunner(
         collectors=(
             LinkedInJobCollector(),
             IndeedJobCollector(),
             NaukriJobCollector(),
-        )
+        ),
+        breather_jitter=active_jitter,
     )
 
 

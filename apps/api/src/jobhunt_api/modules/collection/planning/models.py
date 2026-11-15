@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated
+from uuid import uuid4
 
 from pydantic import Field, field_validator, model_validator
 
@@ -80,6 +81,9 @@ class SearchUnitState(CollectionContract):
     last_success_by_source: Mapping[JobSourceName, datetime] = Field(
         default_factory=dict
     )
+    source_failures: Mapping[JobSourceName, int] = Field(default_factory=dict)
+    quarantined_sources: Mapping[JobSourceName, str] = Field(default_factory=dict)
+    active_run_id: str | None = None
 
     @field_validator("bootstrapped_at", "last_collected_at")
     @classmethod
@@ -101,6 +105,9 @@ class SearchUnitState(CollectionContract):
     def has_bootstrapped(self) -> bool:
         return self.bootstrapped_at is not None
 
+    def is_source_quarantined(self, source: JobSourceName) -> bool:
+        return source in self.quarantined_sources
+
 
 class PlannedUnit(CollectionContract):
     """A search unit together with the lookback windows chosen for this run."""
@@ -110,6 +117,7 @@ class PlannedUnit(CollectionContract):
     planned_at: datetime
     sources_to_collect: frozenset[JobSourceName] = Field(min_length=1)
     hours_old_by_source: Mapping[JobSourceName, int] = Field(default_factory=dict)
+    paused_reasons: Mapping[JobSourceName, str] = Field(default_factory=dict)
 
     @field_validator("planned_at")
     @classmethod
@@ -136,6 +144,7 @@ class CollectionPlan(CollectionContract):
 
     planned_at: datetime
     units: tuple[PlannedUnit, ...] = ()
+    run_id: str = Field(default_factory=lambda: uuid4().hex)
 
     @field_validator("planned_at")
     @classmethod

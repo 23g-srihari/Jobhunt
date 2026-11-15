@@ -11,6 +11,7 @@ dist/
 *.egg-info/
 .coverage
 htmlcov/
+.jobhunt/
 
 # Documentation and notes
 *.md

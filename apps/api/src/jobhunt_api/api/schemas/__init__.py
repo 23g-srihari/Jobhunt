@@ -3,7 +3,11 @@
 from .collection import (
     CollectionPlanResponse,
     CollectionResponse,
+    PatchUpgradeRequest,
+    PatchUpgradeResponse,
     PlannedUnitView,
+    SourceQuarantineView,
+    SourcesQuarantineStatusResponse,
     SourceSummary,
     UnitSummary,
 )
@@ -11,7 +15,11 @@ from .collection import (
 __all__ = [
     "CollectionPlanResponse",
     "CollectionResponse",
+    "PatchUpgradeRequest",
+    "PatchUpgradeResponse",
     "PlannedUnitView",
+    "SourceQuarantineView",
     "SourceSummary",
+    "SourcesQuarantineStatusResponse",
     "UnitSummary",
 ]

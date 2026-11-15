@@ -11,7 +11,7 @@ from jobhunt_api.modules.collection.contracts import (
     SearchProfile,
     SearchProfileUpdate,
 )
-from jobhunt_api.modules.collection.search_profile.service import SearchProfileService
+from jobhunt_api.modules.collection.profiles.service import SearchProfileService
 
 # ============================================================================
 # SearchKeywords Edge Cases
