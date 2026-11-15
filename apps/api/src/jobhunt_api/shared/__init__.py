@@ -3,6 +3,7 @@
 from .clock import Clock, as_utc, utc_now
 from .jitter import (
     JitterGenerator,
+    default_micro_breather_jitter,
     default_page_flip_jitter,
     default_platform_breather_jitter,
     gaussian_jitter,
@@ -12,6 +13,7 @@ __all__ = [
     "Clock",
     "JitterGenerator",
     "as_utc",
+    "default_micro_breather_jitter",
     "default_page_flip_jitter",
     "default_platform_breather_jitter",
     "gaussian_jitter",

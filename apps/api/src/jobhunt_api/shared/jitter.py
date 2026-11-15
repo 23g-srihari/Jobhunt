@@ -41,3 +41,13 @@ def default_page_flip_jitter() -> float:
         min_floor=5.0,
         max_ceiling=12.0,
     )
+
+
+def default_micro_breather_jitter() -> float:
+    """Generate a coffee/reading micro-breather every few pages (20.0s to 35.0s)."""
+    return gaussian_jitter(
+        mean=26.0,
+        std_dev=4.0,
+        min_floor=20.0,
+        max_ceiling=35.0,
+    )
