@@ -136,9 +136,7 @@ def test_purge_records_older_than_twenty_days_removes_expired_rows(
     repo.save_log(
         level="info", source="engine", message="Fresh log", timestamp=fresh_time
     )
-    repo.save_log(
-        level="info", source="engine", message="Old log", timestamp=old_time
-    )
+    repo.save_log(level="info", source="engine", message="Old log", timestamp=old_time)
 
     purged_jobs, purged_logs = repo.purge_records_older_than(days=20)
     assert purged_jobs == 1

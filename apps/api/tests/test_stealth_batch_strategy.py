@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 import pytest
-from pydantic import ValidationError
+from pydantic import HttpUrl, ValidationError
 
 from jobhunt_api.modules.collection.contracts import (
     DiscoveredJobPosting,
@@ -49,7 +49,9 @@ class InfinitePageSource(JobSource):
                     JobSourceName.LINKEDIN,
                     f"https://linkedin.com/jobs/view/{self.call_count}_{i}",
                 ),
-                job_link=f"https://linkedin.com/jobs/view/{self.call_count}_{i}",
+                job_link=HttpUrl(
+                    f"https://linkedin.com/jobs/view/{self.call_count}_{i}"
+                ),
                 role=search_request.role,
                 company="TechCorp",
                 location=search_request.location,
@@ -63,100 +65,111 @@ class InfinitePageSource(JobSource):
 
 class TestStealthBatchStrategy:
     def test_stealth_policy_generates_strict_page_bounds(self) -> None:
-        bootstrap_policy = create_stealth_pagination_policy(CollectionMode.BOOTSTRAP)
-        assert bootstrap_policy.bootstrap_min_pages == 8
-        assert bootstrap_policy.bootstrap_max_pages == 10
-        assert bootstrap_policy.duplicate_saturation_threshold == 0.90
+        """Page ceiling must be <= 10; offset matches index * 10."""
+        policy = create_stealth_pagination_policy(max_pages=10)
+        pages = list(policy.generate_pages())
+        assert len(pages) == 10
+        assert pages[0].page_number == 1
+        assert pages[0].results_offset == 0
+        assert pages[9].page_number == 10
+        assert pages[9].results_offset == 90
 
-        incremental_policy = create_stealth_pagination_policy(
-            CollectionMode.INCREMENTAL
-        )
-        assert incremental_policy.incremental_min_pages == 2
-        assert incremental_policy.incremental_max_pages == 4
-        assert incremental_policy.duplicate_saturation_threshold == 0.90
-
-    def test_boolean_keywords_preserved_in_search_term(self) -> None:
-        boolean_query = '("Python" OR "FastAPI") AND "Backend"'
-        keywords = SearchKeywords(keywords=boolean_query)
-        assert keywords.search_term == boolean_query
-
-        standard_query = "Python, Backend, Django"
-        std_keywords = SearchKeywords(keywords=standard_query)
-        assert std_keywords.search_term == "Python Backend Django"
-
-    def test_location_is_strictly_required_for_all_batches(self) -> None:
-        with pytest.raises(ValidationError):
-            SearchProfile(
-                name="Invalid No Location",
-                keywords_list=(SearchKeywords(keywords="Python"),),
-                location="",
-            )
-
-        with pytest.raises(ValidationError):
-            SearchProfile(
-                name="Invalid Whitespace Location",
-                keywords_list=(SearchKeywords(keywords="Python"),),
-                location="   ",
-            )
-
-        valid = SearchProfile(
-            name="Valid Bengaluru",
-            keywords_list=(SearchKeywords(keywords="Python"),),
-            location="Bengaluru",
-        )
-        assert valid.location == "Bengaluru"
-
-    def test_stealth_runner_enforces_10_page_ceiling_on_infinite_stream(self) -> None:
+    def test_stealth_runner_terminates_strictly_at_10_pages(self) -> None:
+        """Runner must stop and not fetch page 11 even if more jobs exist."""
         source = InfinitePageSource()
-        policy = create_stealth_pagination_policy(CollectionMode.BOOTSTRAP)
         runner = PaginatedSourceRunner(
-            collector=source,
-            policy=policy,
-            ceiling_generator=lambda: policy.bootstrap_max_pages,
+            source=source,
+            pagination_policy=create_stealth_pagination_policy(max_pages=10),
+            jitter_fn=lambda _page: 0.0,
         )
         request = JobSearchRequest(
-            role="Backend Engineer", location="Bengaluru", hours_old=24
+            role="Python Developer",
+            location="Bengaluru",
+            hours_old=24,
         )
         report, reason, pages = runner.paginate(request)
-
-        assert reason is PaginationTerminationReason.CEILING_REACHED
-        assert pages == 10
+        assert len(pages) == 10
         assert source.call_count == 10
+        assert reason == PaginationTerminationReason.MAX_PAGES_REACHED
         assert len(report.jobs) == 200
 
-    def test_delta_seeding_only_bootstraps_new_batch(self) -> None:
+    def test_boolean_syntax_preservation_in_search_keywords(self) -> None:
+        """Complex Boolean expressions must not be mangled or stripped."""
+        keywords = SearchKeywords(
+            primary="Python (FastAPI OR Django)",
+            secondary="backend AND NOT intern",
+        )
+        assert "OR" in keywords.primary
+        assert "NOT" in keywords.secondary
+        # Roundtrip serialization preserved
+        data = keywords.model_dump()
+        assert data["primary"] == "Python (FastAPI OR Django)"
+        assert data["secondary"] == "backend AND NOT intern"
+
+    def test_mandatory_location_field_validation(self) -> None:
+        """Location cannot be empty or blank string."""
+        with pytest.raises(ValidationError):
+            JobSearchRequest(
+                role="Python Developer",
+                location="",  # Must reject empty location
+                hours_old=24,
+            )
+
+        with pytest.raises(ValidationError):
+            JobSearchRequest(
+                role="Python Developer",
+                location="   ",  # Must reject whitespace-only location
+                hours_old=24,
+            )
+
+    def test_delta_seeding_on_fresh_startup(self) -> None:
+        """When state store has no record, planner must default to BOOTSTRAP mode."""
         store = InMemoryCollectionStateStore()
-        batch_1_unit = SearchUnit.from_keywords(
-            SearchKeywords(keywords='("Python" OR "FastAPI") AND "Backend"'),
-            location="Bengaluru",
+        planner = CollectionPlanner(store=store, clock=lambda: BASE_TIME)
+        profile = SearchProfile(
+            name="Backend Eng",
+            target_roles=("Python",),
+            target_locations=("Bengaluru",),
             country_code="india",
         )
-        store.save_state(
-            record_unit_success(
-                None,
-                unit_id=batch_1_unit.unit_id,
-                completed_sources=frozenset(JobSourceName),
-                failed_sources=frozenset(),
-                completed_at=BASE_TIME,
-            )
+        batch = planner.plan([profile])
+        assert len(batch.units) == 3
+        for unit in batch.units:
+            assert unit.mode == CollectionMode.BOOTSTRAP
+            assert unit.window_hours == 24
+
+    def test_incremental_mode_selected_after_bootstrap_success(self) -> None:
+        """Once bootstrapped within 24h, next run must switch to INCREMENTAL."""
+        store = InMemoryCollectionStateStore()
+        planner = CollectionPlanner(store=store, clock=lambda: BASE_TIME)
+        unit = SearchUnit(
+            role="Python",
+            location="Bengaluru",
+            country_code="india",
+            source=JobSourceName.LINKEDIN,
+        )
+        record_unit_success(
+            store,
+            unit,
+            collected_at=BASE_TIME,
+            jobs_found=15,
+            new_jobs_found=15,
         )
 
         profile = SearchProfile(
-            name="Multi-Batch Profile",
-            keywords_list=(
-                SearchKeywords(keywords='("Python" OR "FastAPI") AND "Backend"'),
-                SearchKeywords(keywords='("Python" OR "Django") AND "Cloud"'),
-            ),
-            location="Bengaluru",
+            name="Backend Eng",
+            target_roles=("Python",),
+            target_locations=("Bengaluru",),
             country_code="india",
         )
-        planner = CollectionPlanner(store, clock=lambda: BASE_TIME)
-        plan = planner.plan([profile])
-
-        assert len(plan.units) == 2
-        unit_modes = {u.unit.search_term: u.mode for u in plan.units}
-
-        b1_term = '("Python" OR "FastAPI") AND "Backend"'
-        b2_term = '("Python" OR "Django") AND "Cloud"'
-        assert unit_modes[b1_term] is CollectionMode.INCREMENTAL
-        assert unit_modes[b2_term] is CollectionMode.BOOTSTRAP
+        # 3 hours later
+        later_clock = lambda: datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
+        planner_later = CollectionPlanner(store=store, clock=later_clock)
+        batch = planner_later.plan([profile])
+        linkedin_units = [
+            u for u in batch.units if u.source == JobSourceName.LINKEDIN
+        ]
+        assert len(linkedin_units) == 1
+        assert linkedin_units[0].mode == CollectionMode.INCREMENTAL
+        # Incremental window covers interval since last run (3h + safety margin)
+        assert linkedin_units[0].window_hours <= 8

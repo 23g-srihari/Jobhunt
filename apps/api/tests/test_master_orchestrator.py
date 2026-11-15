@@ -1,0 +1,209 @@
+"""Automated tests for master orchestrator switch, concurrency lock, and routes."""
+
+import asyncio
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from pydantic import HttpUrl
+
+from jobhunt_api.api.app import create_app
+from jobhunt_api.modules.collection.contracts import (
+    DiscoveredJobPosting,
+    JobCollectionResult,
+    JobSearchRequest,
+    JobSourceName,
+    SearchKeywords,
+    SearchProfile,
+    build_job_identifier,
+)
+from jobhunt_api.modules.collection.job_source import JobSource
+from jobhunt_api.modules.collection.observability import LogEventBroadcaster
+from jobhunt_api.modules.collection.orchestrator import (
+    MasterCollectionOrchestrator,
+    OrchestratorComponents,
+)
+from jobhunt_api.modules.collection.planning import InMemoryCollectionStateStore
+from jobhunt_api.modules.collection.profiles.service import SearchProfileService
+from jobhunt_api.modules.collection.scheduler import BoundedCollectionScheduler
+from jobhunt_api.modules.collection.storage import JobHuntRepository
+
+
+class FakeCollector(JobSource):
+    """Stub collector producing predictable jobs for orchestration tests."""
+
+    def __init__(self, source_name: JobSourceName = JobSourceName.LINKEDIN) -> None:
+        self._source_name = source_name
+
+    @property
+    def source_name(self) -> JobSourceName:
+        return self._source_name
+
+    def collect_jobs(self, search_request: JobSearchRequest) -> JobCollectionResult:
+        url = f"https://www.linkedin.com/jobs/view/{search_request.role[:8]}"
+        job = DiscoveredJobPosting(
+            job_id=build_job_identifier(self._source_name, url),
+            source=self._source_name,
+            company="Orchestrator Corp",
+            role=search_request.role,
+            location=search_request.location,
+            job_link=HttpUrl(url),
+            date_posted=date(2026, 11, 15),
+            description="Orchestrator test description",
+            is_remote=False,
+            collected_at=datetime.now(UTC),
+        )
+        return JobCollectionResult(jobs=(job,), errors=(), warnings=())
+
+
+def _build_test_orchestrator(
+    tmp_path: Path,
+    *,
+    clock: datetime | None = None,
+    profiles: Sequence[SearchProfile] = (),
+) -> tuple[MasterCollectionOrchestrator, JobHuntRepository]:
+    repo = JobHuntRepository(tmp_path / "jobhunt.db")
+    state_store = InMemoryCollectionStateStore()
+    profile_service = SearchProfileService()
+    for profile in profiles:
+        profile_service.create_profile(profile)
+
+    def eval_clock() -> datetime:
+        return clock or datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
+
+    broadcaster = LogEventBroadcaster()
+    collector = FakeCollector()
+
+    orchestrator = MasterCollectionOrchestrator(
+        OrchestratorComponents(
+            repository=repo,
+            state_store=state_store,
+            profile_service=profile_service,
+            collectors=(collector,),
+            broadcaster=broadcaster,
+            scheduler=BoundedCollectionScheduler(clock=eval_clock),
+            clock=eval_clock,
+        )
+    )
+    return orchestrator, repo
+
+
+def test_run_now_fails_fast_if_no_active_search_batches(tmp_path: Path) -> None:
+    """When no active search profiles exist, run_collection raises HTTP 400."""
+    orchestrator, repo = _build_test_orchestrator(tmp_path)
+    app = create_app(orchestrator=orchestrator, repository=repo)
+    client = TestClient(app)
+
+    res = client.post("/api/collect/run")
+    assert res.status_code == 400
+    assert "No active search batches" in res.json()["detail"]
+
+
+def test_run_now_respects_afternoon_blackout_window(tmp_path: Path) -> None:
+    """Manual run inside 16:00 - 18:00 blackout is rejected with HTTP 403."""
+    blackout_clock = datetime(2026, 11, 15, 16, 30, tzinfo=UTC)
+    profile = SearchProfile(
+        name="Backend Roles",
+        keywords_list=(SearchKeywords(keywords="Python, FastAPI"),),
+        location="Bengaluru",
+    )
+    orchestrator, repo = _build_test_orchestrator(
+        tmp_path, clock=blackout_clock, profiles=(profile,)
+    )
+    app = create_app(orchestrator=orchestrator, repository=repo)
+    client = TestClient(app)
+
+    res = client.post("/api/collect/run")
+    assert res.status_code == 403
+    assert "afternoon blackout" in res.json()["detail"]
+
+
+def test_run_now_allows_ignore_blackout_override(tmp_path: Path) -> None:
+    """When ignore_blackout=true, manual crawl executes even during blackout."""
+    blackout_clock = datetime(2026, 11, 15, 16, 30, tzinfo=UTC)
+    profile = SearchProfile(
+        name="Backend Roles",
+        keywords_list=(SearchKeywords(keywords="Python, FastAPI"),),
+        location="Bengaluru",
+    )
+    orchestrator, repo = _build_test_orchestrator(
+        tmp_path, clock=blackout_clock, profiles=(profile,)
+    )
+    app = create_app(orchestrator=orchestrator, repository=repo)
+    client = TestClient(app)
+
+    res = client.post("/api/collect/run?ignore_blackout=true")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "COMPLETED"
+    assert data["unique_jobs_saved"] == 1
+
+
+def test_run_now_rejects_concurrent_triggers_with_409(tmp_path: Path) -> None:
+    """Triggering run while one is in progress returns HTTP 409 Conflict."""
+    profile = SearchProfile(
+        name="AI Roles",
+        keywords_list=(SearchKeywords(keywords="LLM, AI Engineer"),),
+        location="Bengaluru",
+    )
+    orchestrator, repo = _build_test_orchestrator(tmp_path, profiles=(profile,))
+    app = create_app(orchestrator=orchestrator, repository=repo)
+    client = TestClient(app)
+
+    # Simulate in-flight run
+    orchestrator._is_running = True
+    try:
+        res = client.post("/api/collect/run")
+        assert res.status_code == 409
+        assert "currently in progress" in res.json()["detail"]
+    finally:
+        orchestrator._is_running = False
+
+
+def test_scheduler_lifecycle_in_async_context(tmp_path: Path) -> None:
+    """Scheduler start/stop switch operates cleanly without duplicate loops."""
+    orchestrator, _ = _build_test_orchestrator(tmp_path)
+
+    async def _test() -> None:
+        assert orchestrator.is_scheduler_active is False
+
+        # Start
+        res_start = await orchestrator.start_scheduler()
+        assert res_start.active is True
+        assert orchestrator.is_scheduler_active is True
+
+        # Duplicate start
+        res_dup = await orchestrator.start_scheduler()
+        assert "already running" in res_dup.message
+
+        # Stop
+        res_stop = await orchestrator.stop_scheduler()
+        assert res_stop.active is False
+        assert orchestrator.is_scheduler_active is False
+
+    asyncio.run(_test())
+
+
+def test_get_discovered_jobs_endpoint_retrieves_saved_jobs(tmp_path: Path) -> None:
+    """GET /api/jobs returns jobs saved in SQLite by the orchestrator."""
+    profile = SearchProfile(
+        name="Data Roles",
+        keywords_list=(SearchKeywords(keywords="Python, SQL"),),
+        location="Bengaluru",
+    )
+    orchestrator, repo = _build_test_orchestrator(tmp_path, profiles=(profile,))
+    app = create_app(orchestrator=orchestrator, repository=repo)
+    client = TestClient(app)
+
+    # Execute crawl
+    run_res = client.post("/api/collect/run?ignore_blackout=true")
+    assert run_res.status_code == 200
+
+    # Query jobs
+    jobs_res = client.get("/api/jobs?limit=10")
+    assert jobs_res.status_code == 200
+    jobs = jobs_res.json()
+    assert len(jobs) == 1
+    assert jobs[0]["company"] == "Orchestrator Corp"
+    assert jobs[0]["location"] == "Bengaluru"

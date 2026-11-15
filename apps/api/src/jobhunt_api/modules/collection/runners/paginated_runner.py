@@ -27,7 +27,7 @@ def _invoke_jitter(jitter_fn: Callable[..., float], page: int) -> float:
     try:
         sig = inspect.signature(jitter_fn)
         return jitter_fn(page) if len(sig.parameters) > 0 else jitter_fn()
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return jitter_fn()
 
 
@@ -108,9 +108,7 @@ class PaginatedSourceRunner:
                         )
                     )
                 else:
-                    final_reason = (
-                        PaginationTerminationReason.PROVIDER_ERROR_PRESERVED
-                    )
+                    final_reason = PaginationTerminationReason.PROVIDER_ERROR_PRESERVED
                 break
 
             if page_result.errors:
@@ -120,9 +118,7 @@ class PaginatedSourceRunner:
                 ):
                     final_reason = PaginationTerminationReason.THROTTLE_BACKOFF
                 else:
-                    final_reason = (
-                        PaginationTerminationReason.PROVIDER_ERROR_PRESERVED
-                    )
+                    final_reason = PaginationTerminationReason.PROVIDER_ERROR_PRESERVED
                 accumulated_jobs.extend(page_result.jobs)
                 accumulated_errors.extend(page_result.errors)
                 accumulated_warnings.extend(page_result.warnings)

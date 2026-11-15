@@ -96,8 +96,11 @@ def test_slow_consumer_queue_overflow_drops_oldest_event() -> None:
 
     async def _test() -> None:
         subscriber_gen = broadcaster.subscribe()
-        # Initialize subscriber queue
-        consume_task = asyncio.create_task(anext(subscriber_gen))
+
+        async def _consume() -> LogEvent:
+            return await anext(subscriber_gen)
+
+        consume_task: asyncio.Task[LogEvent] = asyncio.create_task(_consume())
         await asyncio.sleep(0.01)
 
         # Flood 150 events into a 100-maxsize queue

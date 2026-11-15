@@ -80,9 +80,7 @@ class SourceSmokeRunner:
         for index, collector in enumerate(selected_collectors):
             if index > 0:
                 self._apply_platform_breather()
-            report = self._run_single_source(
-                collector, requests[collector.source_name]
-            )
+            report = self._run_single_source(collector, requests[collector.source_name])
             reports.append(report)
 
         return SmokeRunReport(

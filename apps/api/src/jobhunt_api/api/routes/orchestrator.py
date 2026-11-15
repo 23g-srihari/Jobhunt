@@ -1,0 +1,131 @@
+"""API routes for collection triggering, scheduler control, and jobs retrieval."""
+
+from http import HTTPStatus
+from typing import Annotated, cast
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+
+from ...modules.collection.orchestrator import (
+    BlackoutBlockedError,
+    CrawlRunOutcome,
+    MasterCollectionOrchestrator,
+    NoActiveBatchesError,
+    OrchestratorBusyError,
+    SchedulerControlResponse,
+)
+from ...modules.collection.storage import JobHuntRepository
+
+router = APIRouter(tags=["orchestrator"])
+
+
+def get_orchestrator(request: Request) -> MasterCollectionOrchestrator:
+    """Extract orchestrator from FastAPI application state."""
+    return cast(MasterCollectionOrchestrator, request.app.state.orchestrator)
+
+
+def get_repository(request: Request) -> JobHuntRepository:
+    """Extract repository from FastAPI application state."""
+    return cast(JobHuntRepository, request.app.state.repository)
+
+
+OrchestratorDep = Annotated[MasterCollectionOrchestrator, Depends(get_orchestrator)]
+RepositoryDep = Annotated[JobHuntRepository, Depends(get_repository)]
+
+
+@router.post(
+    "/api/collect/run",
+    response_model=CrawlRunOutcome,
+    status_code=HTTPStatus.OK,
+    summary="Trigger immediate crawl sweep across all active batches",
+)
+async def run_collection_now(
+    orchestrator: OrchestratorDep,
+    ignore_blackout: bool = Query(default=False),
+    results_wanted: int = Query(default=20, ge=1, le=100),
+) -> CrawlRunOutcome:
+    """Run full collection sweep with duplicate check, logging, and SQLite save."""
+    try:
+        return await orchestrator.run_collection(
+            ignore_blackout=ignore_blackout,
+            results_wanted=results_wanted,
+        )
+    except OrchestratorBusyError as exc:
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except BlackoutBlockedError as exc:
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except NoActiveBatchesError as exc:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post(
+    "/api/scheduler/start",
+    response_model=SchedulerControlResponse,
+    status_code=HTTPStatus.OK,
+    summary="Start daily 5-slot background scheduler loop",
+)
+async def start_scheduler_loop(
+    orchestrator: OrchestratorDep,
+) -> SchedulerControlResponse:
+    """Enable daily crawl loop respecting blackouts and jitter."""
+    return await orchestrator.start_scheduler()
+
+
+@router.post(
+    "/api/scheduler/stop",
+    response_model=SchedulerControlResponse,
+    status_code=HTTPStatus.OK,
+    summary="Stop daily background scheduler loop",
+)
+async def stop_scheduler_loop(
+    orchestrator: OrchestratorDep,
+) -> SchedulerControlResponse:
+    """Halt background scheduler loop cleanly."""
+    return await orchestrator.stop_scheduler()
+
+
+@router.get(
+    "/api/scheduler/status",
+    response_model=SchedulerControlResponse,
+    status_code=HTTPStatus.OK,
+    summary="Inspect daily scheduler status and next slot countdown",
+)
+def get_scheduler_status(
+    orchestrator: OrchestratorDep,
+) -> SchedulerControlResponse:
+    """Inspect scheduler active state, action, and next slot countdown."""
+    return orchestrator.get_scheduler_status()
+
+
+@router.get(
+    "/api/jobs",
+    response_model=list[dict[str, object]],
+    status_code=HTTPStatus.OK,
+    summary="Retrieve discovered jobs from SQLite for Tauri table",
+)
+def get_discovered_jobs(
+    repo: RepositoryDep,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[dict[str, object]]:
+    """Query recent discovered jobs from SQLite."""
+    with repo._db_path.open("rb"):
+        pass  # Path check
+    query = (
+        "SELECT job_id, source, role, company, location, job_link, "
+        "direct_job_link, date_posted, is_remote, collected_at, "
+        "matched_resume, match_score, sheets_synced "
+        "FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?"
+    )
+    from ...modules.collection.storage.database import get_connection
+
+    with get_connection(repo.db_path) as conn:
+        cursor = conn.execute(query, (limit,))
+        return [dict(row) for row in cursor.fetchall()]

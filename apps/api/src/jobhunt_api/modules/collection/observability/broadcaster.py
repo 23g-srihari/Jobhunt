@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 
 from .models import LogEvent
 
@@ -32,7 +32,7 @@ class LogEventBroadcaster:
                 try:
                     queue.get_nowait()
                     queue.put_nowait(event)
-                except (asyncio.QueueEmpty, asyncio.QueueFull):
+                except asyncio.QueueEmpty, asyncio.QueueFull:
                     pass
 
     def get_history(
@@ -51,7 +51,7 @@ class LogEventBroadcaster:
         ]
         return filtered[:limit]
 
-    async def subscribe(self) -> AsyncIterator[LogEvent]:
+    async def subscribe(self) -> AsyncGenerator[LogEvent, None]:
         """Register a new streaming subscriber and yield live events."""
         queue: asyncio.Queue[LogEvent] = asyncio.Queue(
             maxsize=DEFAULT_SUBSCRIBER_QUEUE_SIZE
