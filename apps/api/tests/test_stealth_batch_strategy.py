@@ -72,7 +72,7 @@ class TestStealthBatchStrategy:
             CollectionMode.INCREMENTAL
         )
         assert incremental_policy.incremental_min_pages == 2
-        assert incremental_policy.incremental_max_pages == 4
+        assert incremental_policy.incremental_max_pages == 10
         assert incremental_policy.duplicate_saturation_threshold == 0.90
 
     def test_boolean_keywords_preserved_in_search_term(self) -> None:

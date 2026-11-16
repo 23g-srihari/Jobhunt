@@ -69,7 +69,7 @@ def create_stealth_pagination_policy(
     mode: CollectionMode,
     *,
     bootstrap_max_pages: int = 10,
-    incremental_max_pages: int = 4,
+    incremental_max_pages: int = 10,
 ) -> PaginationPolicy:
     """Create a 10-page stealth pagination policy for bounded batch crawls."""
     return PaginationPolicy(
