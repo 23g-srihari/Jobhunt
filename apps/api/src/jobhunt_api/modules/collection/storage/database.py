@@ -19,11 +19,10 @@ CREATE TABLE IF NOT EXISTS raw_job_hunt (
     direct_job_link TEXT,
     date_posted TEXT,
     description TEXT,
+    enrichment_status TEXT NOT NULL DEFAULT 'PENDING',
+    enriched_at TEXT,
     is_remote INTEGER DEFAULT 0,
-    collected_at TEXT NOT NULL,
-    sheets_synced INTEGER DEFAULT 0,
-    sheets_synced_at TEXT,
-    sheets_error TEXT
+    collected_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS logs (
@@ -36,10 +35,8 @@ CREATE TABLE IF NOT EXISTS logs (
 
 CREATE INDEX IF NOT EXISTS idx_jobs_collected_at
     ON raw_job_hunt(collected_at);
-CREATE INDEX IF NOT EXISTS idx_jobs_sheets_sync
-    ON raw_job_hunt(sheets_synced);
-CREATE INDEX IF NOT EXISTS idx_jobs_description
-    ON raw_job_hunt(description);
+CREATE INDEX IF NOT EXISTS idx_jobs_enrichment
+    ON raw_job_hunt(enrichment_status);
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp
     ON logs(timestamp);
 """

@@ -15,7 +15,6 @@ from ..storage import JobHuntRepository
 
 _DEFAULT_MIN_JITTER_SECONDS = 2.0
 _DEFAULT_MAX_JITTER_SECONDS = 4.0
-_UNAVAILABLE_MARKER = "[DESCRIPTION_UNAVAILABLE]"
 
 
 class EnrichmentRunReport(BaseModel):
@@ -129,7 +128,9 @@ class JobDescriptionEnricher:
             source = JobSourceName(source_str)
             description = self._fetcher.fetch_description(source, job_link)
             if description:
-                self._repo.update_job_description(job_id, description)
+                self._repo.update_job_description(
+                    job_id, description, status="ENRICHED"
+                )
                 self._emit_log(
                     "INFO",
                     f"Enriched {source.display_name} job '{role}' "
@@ -137,10 +138,10 @@ class JobDescriptionEnricher:
                 )
                 return "enriched"
 
-            self._repo.update_job_description(job_id, _UNAVAILABLE_MARKER)
+            self._repo.update_job_description(job_id, None, status="UNAVAILABLE")
             self._emit_log(
                 "WARN",
-                f"Job '{role}' expired or unavailable. Marked {_UNAVAILABLE_MARKER}.",
+                f"Job '{role}' expired or unavailable. Marked UNAVAILABLE.",
             )
             return "unavailable"
         except Exception as exc:
@@ -156,3 +157,4 @@ class JobDescriptionEnricher:
                     message=message,
                 )
             )
+        self._repo.save_log(level=level, source="ENRICHER", message=message)

@@ -63,12 +63,10 @@ def verify_live_description_enrichment() -> None:
     print("\n--- Database Verification: Enriched Job Samples ---")
     with get_connection(db_path) as conn:
         cursor = conn.execute(
-            "SELECT job_id, source, role, company, description "
+            "SELECT job_id, source, role, company, description, enriched_at "
             "FROM raw_job_hunt "
-            "WHERE description IS NOT NULL "
-            "  AND description != '' "
-            "  AND description != '[DESCRIPTION_UNAVAILABLE]' "
-            "ORDER BY collected_at DESC "
+            "WHERE enrichment_status = 'ENRICHED' "
+            "ORDER BY enriched_at DESC NULLS LAST, collected_at DESC "
             "LIMIT 6;"
         )
         rows = cursor.fetchall()
@@ -80,6 +78,7 @@ def verify_live_description_enrichment() -> None:
                 f"\n  {idx}. [{str(row['source']).upper()}] {row['role']} @ {row['company']}"
             )
             print(f"     ID:          {row['job_id']}")
+            print(f"     Enriched At: {row['enriched_at']}")
             print(f"     Desc Length: {desc_len} characters")
             print(f"     Preview:     {preview}...")
 

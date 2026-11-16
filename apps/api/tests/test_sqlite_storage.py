@@ -75,19 +75,22 @@ def test_save_jobs_inserts_all_fields_successfully(tmp_path: Path) -> None:
         assert row["location"] == "Bengaluru"
         assert "https://www.linkedin.com" in row["job_link"]
         assert row["is_remote"] == 0
-        assert row["sheets_synced"] == 0
+        assert row["enrichment_status"] == "PENDING"
+        assert row["enriched_at"] is None
 
 
-def test_save_jobs_on_duplicate_preserves_sync_state(
+def test_save_jobs_on_duplicate_preserves_enrichment_state(
     tmp_path: Path,
 ) -> None:
-    """Re-crawling a job updates collected_at but does not wipe sync status."""
+    """Re-crawling a job updates collected_at but does not wipe enrichment status."""
     repo = JobHuntRepository(tmp_path / "jobhunt.db")
     job = _make_sample_job("job-202")
     repo.save_jobs([job])
 
-    # Simulate Google Sheets sync
-    repo.mark_sheets_synced(job.job_id)
+    # Mark as enriched
+    repo.update_job_description(
+        job.job_id, "Sample description text", status="ENRICHED"
+    )
 
     # Re-scrape the same job 2 hours later
     updated_job = _make_sample_job(
@@ -97,11 +100,14 @@ def test_save_jobs_on_duplicate_preserves_sync_state(
 
     with get_connection(repo.db_path) as conn:
         cursor = conn.execute(
-            "SELECT sheets_synced, collected_at FROM raw_job_hunt WHERE job_id = ?",
+            "SELECT enrichment_status, enriched_at, collected_at "
+            "FROM raw_job_hunt WHERE job_id = ?",
             (job.job_id,),
         )
         row = cursor.fetchone()
-        assert row["sheets_synced"] == 1
+        assert row is not None
+        assert row["enrichment_status"] == "ENRICHED"
+        assert row["enriched_at"] is not None
         assert row["collected_at"] == updated_job.collected_at.isoformat()
 
 
@@ -155,26 +161,48 @@ def test_twenty_day_retention_purge(tmp_path: Path) -> None:
     assert remaining_logs[0]["message"] == "Recent event"
 
 
-def test_sheets_pending_jobs_and_sync_marking(tmp_path: Path) -> None:
-    """Unsynced jobs appear in pending sheets queue; syncing marks them."""
+def test_enrichment_status_and_timestamps(tmp_path: Path) -> None:
+    """Jobs transition from PENDING to ENRICHED or UNAVAILABLE with timestamps."""
     repo = JobHuntRepository(tmp_path / "jobhunt.db")
     job_1 = _make_sample_job("job-1")
     job_2 = _make_sample_job("job-2")
     repo.save_jobs([job_1, job_2])
 
-    pending = repo.get_pending_sheets_jobs(limit=10)
+    pending = repo.get_pending_description_jobs()
     assert len(pending) == 2
 
-    # Mark as successfully synced
-    repo.mark_sheets_synced(job_1.job_id)
+    repo.update_job_description(
+        job_1.job_id, "Full job description text", status="ENRICHED"
+    )
+    repo.update_job_description(job_2.job_id, None, status="UNAVAILABLE")
 
-    pending_after = repo.get_pending_sheets_jobs(limit=10)
-    assert len(pending_after) == 1
-    assert pending_after[0]["job_id"] == job_2.job_id
+    pending_after = repo.get_pending_description_jobs()
+    assert len(pending_after) == 0
+
+    with get_connection(repo.db_path) as conn:
+        c1 = conn.execute(
+            "SELECT enrichment_status, description, enriched_at "
+            "FROM raw_job_hunt WHERE job_id = ?",
+            (job_1.job_id,),
+        ).fetchone()
+        assert c1 is not None
+        assert c1["enrichment_status"] == "ENRICHED"
+        assert c1["description"] == "Full job description text"
+        assert c1["enriched_at"] is not None
+
+        c2 = conn.execute(
+            "SELECT enrichment_status, description, enriched_at "
+            "FROM raw_job_hunt WHERE job_id = ?",
+            (job_2.job_id,),
+        ).fetchone()
+        assert c2 is not None
+        assert c2["enrichment_status"] == "UNAVAILABLE"
+        assert c2["description"] is None
+        assert c2["enriched_at"] is not None
 
 
 def test_pending_description_jobs_and_update(tmp_path: Path) -> None:
-    """Jobs without descriptions are returned and updating sets description."""
+    """Updating pending jobs sets description and transition status."""
     repo = JobHuntRepository(tmp_path / "jobhunt.db")
     job_1 = _make_sample_job("job-desc-1")
     job_2 = _make_sample_job("job-desc-2")
@@ -191,8 +219,10 @@ def test_pending_description_jobs_and_update(tmp_path: Path) -> None:
 
     with get_connection(repo.db_path) as conn:
         cursor = conn.execute(
-            "SELECT description FROM raw_job_hunt WHERE job_id = ?",
+            "SELECT description, enrichment_status FROM raw_job_hunt WHERE job_id = ?",
             (job_1.job_id,),
         )
         row = cursor.fetchone()
+        assert row is not None
         assert row["description"] == "Senior Python engineer with AWS."
+        assert row["enrichment_status"] == "ENRICHED"

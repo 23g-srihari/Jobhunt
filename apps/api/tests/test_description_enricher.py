@@ -100,12 +100,16 @@ def test_enrich_pending_jobs_success(tmp_path: Path) -> None:
 
     with get_connection(repo.db_path) as conn:
         cursor = conn.execute(
-            "SELECT job_id, description FROM raw_job_hunt ORDER BY job_id;"
+            "SELECT job_id, description, enrichment_status, enriched_at "
+            "FROM raw_job_hunt ORDER BY job_id;"
         )
         rows = cursor.fetchall()
         assert len(rows) == 2
         assert rows[0]["description"] == "Default mock job description."
+        assert rows[0]["enrichment_status"] == "ENRICHED"
+        assert rows[0]["enriched_at"] is not None
         assert rows[1]["description"] == "Default mock job description."
+        assert rows[1]["enrichment_status"] == "ENRICHED"
 
     assert len(repo.get_pending_description_jobs()) == 0
 
@@ -139,9 +143,14 @@ def test_enrich_handles_unavailable_job_safely(tmp_path: Path) -> None:
     assert report.unavailable_count == 1
 
     with get_connection(repo.db_path) as conn:
-        cursor = conn.execute("SELECT description FROM raw_job_hunt LIMIT 1;")
+        cursor = conn.execute(
+            "SELECT description, enrichment_status, enriched_at "
+            "FROM raw_job_hunt LIMIT 1;"
+        )
         row = cursor.fetchone()
-        assert row["description"] == "[DESCRIPTION_UNAVAILABLE]"
+        assert row["description"] is None
+        assert row["enrichment_status"] == "UNAVAILABLE"
+        assert row["enriched_at"] is not None
 
     assert len(repo.get_pending_description_jobs()) == 0
 
