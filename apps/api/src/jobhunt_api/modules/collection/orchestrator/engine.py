@@ -12,6 +12,7 @@ from ..planning import (
     CollectionPlanner,
     PlannedCollectionService,
 )
+from ..runners import EnrichmentRunReport, JobDescriptionEnricher
 from ..scheduler import (
     BoundedCollectionScheduler,
     SchedulerAction,
@@ -56,6 +57,16 @@ class MasterCollectionOrchestrator:
         self._scheduler = components.scheduler or BoundedCollectionScheduler(
             clock=self._clock
         )
+        if components.enricher is not None:
+            self._enricher = components.enricher
+        else:
+            from ..adapters.jobspy import JobSpyDescriptionFetcher
+
+            self._enricher = JobDescriptionEnricher(
+                repository=self._repo,
+                fetcher=JobSpyDescriptionFetcher(),
+                broadcaster=self._broadcaster,
+            )
         self._run_lock = asyncio.Lock()
         self._is_running = False
         self._scheduler_task: asyncio.Task[None] | None = None
@@ -69,6 +80,22 @@ class MasterCollectionOrchestrator:
     def is_scheduler_active(self) -> bool:
         """Return True if the background scheduler loop is running."""
         return self._scheduler_task is not None and not self._scheduler_task.done()
+
+    @property
+    def enricher(self) -> JobDescriptionEnricher:
+        """Return the description enricher instance."""
+        return self._enricher
+
+    async def run_enrichment(
+        self,
+        *,
+        limit: int | None = None,
+    ) -> EnrichmentRunReport:
+        """Enrich discovered jobs with full descriptions using human reading pauses."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, lambda: self._enricher.enrich_pending_jobs(limit=limit)
+        )
 
     async def run_collection(
         self,
@@ -220,6 +247,7 @@ class MasterCollectionOrchestrator:
                     try:
                         await self.run_collection()
                         self._scheduler.mark_completed(slot_id)
+                        await self.run_enrichment()
                     except Exception as exc:
                         self._emit("ERROR", "SCHEDULER", f"Slot run failed: {exc}")
                         self._scheduler.mark_failed()

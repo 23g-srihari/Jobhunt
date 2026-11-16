@@ -38,6 +38,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_collected_at
     ON raw_job_hunt(collected_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_sheets_sync
     ON raw_job_hunt(sheets_synced);
+CREATE INDEX IF NOT EXISTS idx_jobs_description
+    ON raw_job_hunt(description);
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp
     ON logs(timestamp);
 """

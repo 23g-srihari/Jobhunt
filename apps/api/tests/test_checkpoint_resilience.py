@@ -1,6 +1,7 @@
 """Exhaustive resilience tests for locks, clock skew, and failure isolation."""
 
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -31,6 +32,10 @@ from jobhunt_api.modules.collection.planning import (
 from tests.test_collection_contracts import make_discovered_job
 
 BASE_TIME = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)
+
+
+def _make_clock(dt: datetime) -> Callable[[], datetime]:
+    return lambda: dt
 
 
 class StubSource(JobSource):
@@ -330,9 +335,9 @@ class TestCheckpointResilience:
             service_at_step = PlannedCollectionService(
                 collectors=[good_linkedin, throttled_indeed],
                 state_store=store,
-                clock=lambda t=run_time: t,
+                clock=_make_clock(run_time),
             )
-            planner_at_step = CollectionPlanner(store, clock=lambda t=run_time: t)
+            planner_at_step = CollectionPlanner(store, clock=_make_clock(run_time))
             service_at_step.execute(planner_at_step.plan([profile]))
 
         persisted = store.get_state(unit.unit_id)

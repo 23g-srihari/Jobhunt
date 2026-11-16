@@ -59,8 +59,8 @@ class JobHuntRepository:
         """Retrieve recent discovered jobs ordered by collection timestamp."""
         query = """
         SELECT job_id, source, role, company, location, job_link,
-               direct_job_link, date_posted, is_remote, collected_at,
-               sheets_synced
+               direct_job_link, date_posted, description, is_remote,
+               collected_at, sheets_synced
         FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?
         """
         with get_connection(self._db_path) as conn:
@@ -153,4 +153,38 @@ class JobHuntRepository:
 
         with get_connection(self._db_path) as conn:
             conn.execute(query, params)
+            conn.commit()
+
+    def get_pending_description_jobs(
+        self,
+        limit: int | None = None,
+    ) -> list[dict[str, object]]:
+        """Return jobs needing full description enrichment."""
+        base_query = """
+        SELECT job_id, source, role, company, location, job_link,
+               direct_job_link, date_posted, is_remote, collected_at
+        FROM raw_job_hunt
+        WHERE description IS NULL OR description = ''
+        ORDER BY collected_at DESC
+        """
+        if limit is not None:
+            query = f"{base_query} LIMIT ?;"
+            params: tuple[object, ...] = (limit,)
+        else:
+            query = f"{base_query};"
+            params = ()
+
+        with get_connection(self._db_path) as conn:
+            cursor = conn.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def update_job_description(
+        self,
+        job_id: str,
+        description: str,
+    ) -> None:
+        """Update job record with enriched description."""
+        query = "UPDATE raw_job_hunt SET description = ? WHERE job_id = ?;"
+        with get_connection(self._db_path) as conn:
+            conn.execute(query, (description, job_id))
             conn.commit()

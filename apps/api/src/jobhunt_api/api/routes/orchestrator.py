@@ -13,6 +13,7 @@ from ...modules.collection.orchestrator import (
     OrchestratorBusyError,
     SchedulerControlResponse,
 )
+from ...modules.collection.runners import EnrichmentRunReport
 from ...modules.collection.storage import JobHuntRepository
 
 router = APIRouter(tags=["orchestrator"])
@@ -117,3 +118,17 @@ def get_discovered_jobs(
 ) -> list[dict[str, object]]:
     """Query recent discovered jobs from SQLite."""
     return repo.get_jobs(limit=limit)
+
+
+@router.post(
+    "/api/enrich/run",
+    response_model=EnrichmentRunReport,
+    status_code=HTTPStatus.OK,
+    summary="Trigger description enrichment for jobs needing full descriptions",
+)
+async def run_enrichment_now(
+    orchestrator: OrchestratorDep,
+    limit: int | None = Query(default=None, ge=1, le=500),
+) -> EnrichmentRunReport:
+    """Enrich discovered jobs with full descriptions using human reading pauses."""
+    return await orchestrator.run_enrichment(limit=limit)

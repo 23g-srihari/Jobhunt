@@ -97,8 +97,7 @@ def test_save_jobs_on_duplicate_preserves_sync_state(
 
     with get_connection(repo.db_path) as conn:
         cursor = conn.execute(
-            "SELECT sheets_synced, collected_at "
-            "FROM raw_job_hunt WHERE job_id = ?",
+            "SELECT sheets_synced, collected_at FROM raw_job_hunt WHERE job_id = ?",
             (job.job_id,),
         )
         row = cursor.fetchone()
@@ -172,3 +171,28 @@ def test_sheets_pending_jobs_and_sync_marking(tmp_path: Path) -> None:
     pending_after = repo.get_pending_sheets_jobs(limit=10)
     assert len(pending_after) == 1
     assert pending_after[0]["job_id"] == job_2.job_id
+
+
+def test_pending_description_jobs_and_update(tmp_path: Path) -> None:
+    """Jobs without descriptions are returned and updating sets description."""
+    repo = JobHuntRepository(tmp_path / "jobhunt.db")
+    job_1 = _make_sample_job("job-desc-1")
+    job_2 = _make_sample_job("job-desc-2")
+    repo.save_jobs([job_1, job_2])
+
+    pending = repo.get_pending_description_jobs()
+    assert len(pending) == 2
+
+    repo.update_job_description(job_1.job_id, "Senior Python engineer with AWS.")
+
+    pending_after = repo.get_pending_description_jobs()
+    assert len(pending_after) == 1
+    assert pending_after[0]["job_id"] == job_2.job_id
+
+    with get_connection(repo.db_path) as conn:
+        cursor = conn.execute(
+            "SELECT description FROM raw_job_hunt WHERE job_id = ?",
+            (job_1.job_id,),
+        )
+        row = cursor.fetchone()
+        assert row["description"] == "Senior Python engineer with AWS."

@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 import pytest
-from pydantic import ValidationError
+from pydantic import HttpUrl, ValidationError
 
 from jobhunt_api.modules.collection.contracts import (
     DiscoveredJobPosting,
@@ -49,7 +49,9 @@ class InfinitePageSource(JobSource):
                     JobSourceName.LINKEDIN,
                     f"https://linkedin.com/jobs/view/{self.call_count}_{i}",
                 ),
-                job_link=f"https://linkedin.com/jobs/view/{self.call_count}_{i}",
+                job_link=HttpUrl(
+                    f"https://linkedin.com/jobs/view/{self.call_count}_{i}"
+                ),
                 role=search_request.role,
                 company="TechCorp",
                 location=search_request.location,

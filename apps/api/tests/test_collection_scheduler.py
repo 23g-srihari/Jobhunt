@@ -1,5 +1,6 @@
 """Automated tests for bounded crawl scheduler with slot jitter and blackout rules."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from jobhunt_api.modules.collection.scheduler import (
@@ -17,6 +18,10 @@ def _utc_dt(
     year: int, month: int, day: int, hour: int, minute: int, second: int = 0
 ) -> datetime:
     return datetime(year, month, day, hour, minute, second, tzinfo=UTC)
+
+
+def _make_clock(dt: datetime) -> Callable[[], datetime]:
+    return lambda: dt
 
 
 def test_slot_jitter_bounds_zero_to_fifteen_minutes() -> None:
@@ -69,7 +74,7 @@ def test_afternoon_blackout_four_to_six_pm_strictly_skipped() -> None:
         assert is_in_afternoon_blackout(dt_16) is True
         assert is_in_afternoon_blackout(dt_17) is True
 
-        scheduler = BoundedCollectionScheduler(clock=lambda t=dt_16: t)
+        scheduler = BoundedCollectionScheduler(clock=_make_clock(dt_16))
         decision = scheduler.evaluate(dt_16)
         assert decision.action == SchedulerAction.SKIP_BLACKOUT
 

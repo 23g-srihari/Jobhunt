@@ -12,6 +12,7 @@ from ..job_source import JobSource
 from ..observability import LogEventBroadcaster
 from ..planning import CollectionStateStore
 from ..profiles.service import SearchProfileService
+from ..runners import JobDescriptionEnricher
 from ..scheduler import BoundedCollectionScheduler
 from ..storage import JobHuntRepository
 
@@ -49,6 +50,7 @@ class OrchestratorComponents:
     collectors: Sequence[JobSource]
     broadcaster: LogEventBroadcaster
     scheduler: BoundedCollectionScheduler | None = None
+    enricher: JobDescriptionEnricher | None = None
     clock: Callable[[], datetime] | None = None
 
 

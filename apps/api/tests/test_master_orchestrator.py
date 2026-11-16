@@ -18,7 +18,7 @@ from jobhunt_api.modules.collection.contracts import (
     SearchProfile,
     build_job_identifier,
 )
-from jobhunt_api.modules.collection.job_source import JobSource
+from jobhunt_api.modules.collection.job_source import JobDescriptionFetcher, JobSource
 from jobhunt_api.modules.collection.observability import LogEventBroadcaster
 from jobhunt_api.modules.collection.orchestrator import (
     MasterCollectionOrchestrator,
@@ -26,6 +26,10 @@ from jobhunt_api.modules.collection.orchestrator import (
 )
 from jobhunt_api.modules.collection.planning import InMemoryCollectionStateStore
 from jobhunt_api.modules.collection.profiles.service import SearchProfileService
+from jobhunt_api.modules.collection.runners import (
+    EnricherPacing,
+    JobDescriptionEnricher,
+)
 from jobhunt_api.modules.collection.scheduler import BoundedCollectionScheduler
 from jobhunt_api.modules.collection.storage import JobHuntRepository
 
@@ -207,3 +211,46 @@ def test_get_discovered_jobs_endpoint_retrieves_saved_jobs(tmp_path: Path) -> No
     assert len(jobs) == 1
     assert jobs[0]["company"] == "Orchestrator Corp"
     assert jobs[0]["location"] == "Bengaluru"
+
+
+def test_post_enrich_run_endpoint_enriches_pending_jobs(tmp_path: Path) -> None:
+    """POST /api/enrich/run enriches pending jobs in background."""
+    orchestrator, repo = _build_test_orchestrator(tmp_path)
+    url = "https://www.linkedin.com/jobs/view/endpoint-123"
+    repo.save_jobs(
+        [
+            DiscoveredJobPosting(
+                job_id=build_job_identifier(JobSourceName.LINKEDIN, url),
+                source=JobSourceName.LINKEDIN,
+                role="DevOps Engineer",
+                company="Cloud Inc",
+                location="Bengaluru",
+                job_link=HttpUrl(url),
+                collected_at=datetime.now(UTC),
+                description=None,
+            )
+        ]
+    )
+
+    class DummyFetcher(JobDescriptionFetcher):
+        def fetch_description(self, source: JobSourceName, job_link: str) -> str | None:
+            return "Enriched via endpoint."
+
+    enricher = JobDescriptionEnricher(
+        repository=repo,
+        fetcher=DummyFetcher(),
+        pacing=EnricherPacing(jitter_fn=lambda: 0.0),
+    )
+    orchestrator._enricher = enricher
+
+    app = create_app(orchestrator=orchestrator, repository=repo)
+    client = TestClient(app)
+
+    res = client.post("/api/enrich/run?limit=10")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_checked"] == 1
+    assert data["enriched_count"] == 1
+
+    jobs = repo.get_jobs(limit=10)
+    assert jobs[0]["description"] == "Enriched via endpoint."

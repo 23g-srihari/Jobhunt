@@ -6,6 +6,12 @@ from .browser_headers import (
     build_browser_profile,
     build_platform_headers,
 )
+from .description_enricher import (
+    EnricherPacing,
+    EnrichmentRunReport,
+    JobDescriptionEnricher,
+    default_enricher_jitter,
+)
 from .paginated_runner import PaginatedSourceRunner
 from .pagination_policy import (
     PaginationPacing,
@@ -23,7 +29,10 @@ from .runner import (
 
 __all__ = [
     "BrowserFingerprintProfile",
+    "EnricherPacing",
+    "EnrichmentRunReport",
     "FingerprintRotator",
+    "JobDescriptionEnricher",
     "PaginatedSourceRunner",
     "PaginationPacing",
     "PaginationPolicy",
@@ -38,4 +47,5 @@ __all__ = [
     "build_role_smoke_report",
     "create_stealth_pagination_policy",
     "default_ceiling_generator",
+    "default_enricher_jitter",
 ]
