@@ -1,6 +1,5 @@
-"""Repository for raw jobs, live crawl logs, and resume embeddings."""
+"""Repository for raw jobs, live crawl logs, and Google Sheets sync state."""
 
-import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +21,7 @@ class JobHuntRepository:
         return self._db_path
 
     def save_jobs(self, jobs: Sequence[DiscoveredJobPosting]) -> int:
-        """Insert jobs into raw_job_hunt; preserve matching & sync on duplicate."""
+        """Insert jobs into raw_job_hunt; preserve sync status on duplicate."""
         if not jobs:
             return 0
 
@@ -61,7 +60,7 @@ class JobHuntRepository:
         query = """
         SELECT job_id, source, role, company, location, job_link,
                direct_job_link, date_posted, is_remote, collected_at,
-               matched_resume, match_score, sheets_synced
+               sheets_synced
         FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?
         """
         with get_connection(self._db_path) as conn:
@@ -110,56 +109,22 @@ class JobHuntRepository:
 
         return purged_jobs, purged_logs
 
-    def save_resume_embedding(
-        self,
-        *,
-        resume_name: str,
-        raw_text: str,
-        embedding: Sequence[float],
-    ) -> None:
-        """Store or update vector embedding for a resume."""
-        query = """
-        INSERT INTO resume_embeddings (
-            resume_name, raw_text, embedding_json, created_at
-        )
-        VALUES (?, ?, ?, datetime('now'))
-        ON CONFLICT(resume_name) DO UPDATE SET
-            raw_text = excluded.raw_text,
-            embedding_json = excluded.embedding_json,
-            created_at = excluded.created_at;
-        """
-        with get_connection(self._db_path) as conn:
-            conn.execute(query, (resume_name, raw_text, json.dumps(list(embedding))))
-            conn.commit()
-
-    def get_resume_embeddings(self) -> list[dict[str, object]]:
-        """Retrieve all cached resume embeddings."""
-        query = (
-            "SELECT id, resume_name, raw_text, embedding_json, created_at "
-            "FROM resume_embeddings"
-        )
-        with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query)
-            results: list[dict[str, object]] = []
-            for row in cursor.fetchall():
-                data = dict(row)
-                data["embedding"] = json.loads(str(data["embedding_json"]))
-                results.append(data)
-            return results
-
     def get_pending_sheets_jobs(
-        self, min_score: float = 70.0
+        self,
+        limit: int = 50,
     ) -> list[dict[str, object]]:
-        """Return jobs scoring >= min_score that have not been uploaded to Sheets."""
+        """Return jobs that have not yet been synced to Google Sheets."""
         query = """
         SELECT job_id, source, role, company, location, job_link,
-               matched_resume, match_score, match_rationale, sheets_synced
+               direct_job_link, date_posted, description, is_remote,
+               collected_at, sheets_synced
         FROM raw_job_hunt
-        WHERE match_score >= ? AND sheets_synced = 0
-        ORDER BY match_score DESC;
+        WHERE sheets_synced = 0
+        ORDER BY collected_at ASC
+        LIMIT ?;
         """
         with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, (min_score,))
+            cursor = conn.execute(query, (limit,))
             return [dict(row) for row in cursor.fetchall()]
 
     def mark_sheets_synced(

@@ -21,9 +21,6 @@ CREATE TABLE IF NOT EXISTS raw_job_hunt (
     description TEXT,
     is_remote INTEGER DEFAULT 0,
     collected_at TEXT NOT NULL,
-    matched_resume TEXT,
-    match_score REAL,
-    match_rationale TEXT,
     sheets_synced INTEGER DEFAULT 0,
     sheets_synced_at TEXT,
     sheets_error TEXT
@@ -37,18 +34,10 @@ CREATE TABLE IF NOT EXISTS logs (
     message TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS resume_embeddings (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    resume_name TEXT UNIQUE NOT NULL,
-    raw_text TEXT NOT NULL,
-    embedding_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-
 CREATE INDEX IF NOT EXISTS idx_jobs_collected_at
     ON raw_job_hunt(collected_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_sheets_sync
-    ON raw_job_hunt(match_score, sheets_synced);
+    ON raw_job_hunt(sheets_synced);
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp
     ON logs(timestamp);
 """
