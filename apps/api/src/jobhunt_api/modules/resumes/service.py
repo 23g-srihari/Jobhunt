@@ -40,6 +40,26 @@ class ResumeStorageManager:
                 updated_at=row["updated_at"],
             )
 
+    def get_all_resumes(self) -> list[ResumeDetail]:
+        """Fetch all configured resumes with full markdown content."""
+        with get_connection(self._db_path) as conn:
+            rows = conn.execute(
+                "SELECT slot, custom_name, file_name, raw_markdown, char_count, "
+                "created_at, updated_at FROM resumes ORDER BY slot ASC"
+            ).fetchall()
+            return [
+                ResumeDetail(
+                    slot=row["slot"],
+                    custom_name=row["custom_name"],
+                    file_name=row["file_name"],
+                    raw_markdown=row["raw_markdown"],
+                    char_count=row["char_count"],
+                    created_at=row["created_at"],
+                    updated_at=row["updated_at"],
+                )
+                for row in rows
+            ]
+
     def list_resumes(self) -> ResumeListResponse:
         """List all configured resumes sorted by slot."""
         with get_connection(self._db_path) as conn:
