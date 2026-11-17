@@ -21,13 +21,16 @@ from ..modules.collection.planning import (
 )
 from ..modules.collection.profiles.service import SearchProfileService
 from ..modules.collection.storage import JobHuntRepository
+from ..modules.resumes import ResumeStorageManager
 from .routes import collection as _collection_module
 from .routes import logs as _logs_module
 from .routes import orchestrator as _orchestrator_module
+from .routes import resumes as _resumes_module
 from .routes import search_profiles as _search_profiles_module
 from .routes.collection import get_collectors, get_state_store
 from .routes.logs import get_broadcaster
 from .routes.orchestrator import get_orchestrator, get_repository
+from .routes.resumes import get_resume_manager
 from .routes.search_profiles import get_service
 
 
@@ -44,6 +47,7 @@ def _register_routes(app: FastAPI) -> None:
     # over /{profile_id} in collection router.
     app.include_router(_search_profiles_module.router)
     app.include_router(_orchestrator_module.router)
+    app.include_router(_resumes_module.router)
     app.include_router(_collection_module.router)
     app.include_router(_logs_module.router)
 
@@ -63,6 +67,7 @@ def create_app(
     log_broadcaster: LogEventBroadcaster | None = None,
     repository: JobHuntRepository | None = None,
     orchestrator: MasterCollectionOrchestrator | None = None,
+    resume_manager: ResumeStorageManager | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title=settings.api_title,
@@ -75,6 +80,10 @@ def create_app(
     state_store = collection_state_store or InMemoryCollectionStateStore()
     broadcaster = log_broadcaster or LogEventBroadcaster()
     repo = repository or JobHuntRepository(Path("data/jobhunt.db"))
+    resumes_mgr = resume_manager or ResumeStorageManager(
+        db_path=Path("data/jobhunt.db"),
+        storage_dir=Path("data/resumes"),
+    )
     active_collectors = (
         tuple(collectors) if collectors is not None else _build_default_collectors()
     )
@@ -94,6 +103,7 @@ def create_app(
     app.state.repository = repo
     app.state.collectors = active_collectors
     app.state.orchestrator = active_orchestrator
+    app.state.resume_manager = resumes_mgr
 
     if service is not None:
         app.dependency_overrides[get_service] = lambda: profile_service
@@ -107,6 +117,8 @@ def create_app(
         app.dependency_overrides[get_repository] = lambda: repo
     if orchestrator is not None:
         app.dependency_overrides[get_orchestrator] = lambda: active_orchestrator
+    if resume_manager is not None:
+        app.dependency_overrides[get_resume_manager] = lambda: resumes_mgr
 
     _register_routes(app)
     return app

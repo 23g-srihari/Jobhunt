@@ -31,7 +31,8 @@ from jobhunt_api.modules.collection.runners import (
     JobDescriptionEnricher,
 )
 from jobhunt_api.modules.collection.scheduler import BoundedCollectionScheduler
-from jobhunt_api.modules.collection.storage import JobHuntRepository
+from jobhunt_api.modules.collection.storage import JobHuntRepository, init_database
+from jobhunt_api.modules.resumes import ResumeStorageManager
 
 
 class FakeCollector(JobSource):
@@ -66,8 +67,19 @@ def _build_test_orchestrator(
     *,
     clock: datetime | None = None,
     profiles: Sequence[SearchProfile] = (),
-) -> tuple[MasterCollectionOrchestrator, JobHuntRepository]:
-    repo = JobHuntRepository(tmp_path / "jobhunt.db")
+    with_resume: bool = True,
+) -> tuple[MasterCollectionOrchestrator, JobHuntRepository, ResumeStorageManager]:
+    db_file = tmp_path / "jobhunt.db"
+    init_database(db_file)
+    repo = JobHuntRepository(db_file)
+    resume_mgr = ResumeStorageManager(db_path=db_file, storage_dir=tmp_path / "resumes")
+    if with_resume:
+        resume_mgr.save_resume(
+            slot=1,
+            custom_name="Default Test Resume",
+            raw_markdown="# Experience\n- 8+ years Software Engineer.",
+        )
+
     state_store = InMemoryCollectionStateStore()
     profile_service = SearchProfileService()
     for profile in profiles:
@@ -90,13 +102,65 @@ def _build_test_orchestrator(
             clock=eval_clock,
         )
     )
-    return orchestrator, repo
+    return orchestrator, repo, resume_mgr
+
+
+def test_start_readiness_endpoint(tmp_path: Path) -> None:
+    """GET /api/system/readiness verifies resume and search batch presence."""
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path, with_resume=False
+    )
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
+    client = TestClient(app)
+
+    res = client.get("/api/system/readiness")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["can_start"] is False
+    assert "At least 1 markdown resume is required." in data["missing_requirements"]
+
+    # Add a resume
+    resume_mgr.save_resume(1, "Test Resume", "# 8 years Software Engineer")
+    res2 = client.get("/api/system/readiness")
+    assert res2.status_code == 200
+    data2 = res2.json()
+    assert data2["total_resumes"] == 1
+    # Still missing active batch
+    assert data2["can_start"] is False
+    assert (
+        "At least 1 active search batch with location is required."
+        in data2["missing_requirements"]
+    )
+
+
+def test_run_now_fails_fast_if_no_resume_configured(tmp_path: Path) -> None:
+    """Triggering collection without at least 1 resume raises HTTP 400."""
+    profile = SearchProfile(
+        name="Backend Roles",
+        keywords_list=(SearchKeywords(keywords="Python, FastAPI"),),
+        location="Bengaluru",
+    )
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path, profiles=(profile,), with_resume=False
+    )
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
+    client = TestClient(app)
+
+    res = client.post("/api/collect/run")
+    assert res.status_code == 400
+    assert "upload at least 1 valid markdown resume first" in res.json()["detail"]
 
 
 def test_run_now_fails_fast_if_no_active_search_batches(tmp_path: Path) -> None:
     """When no active search profiles exist, run_collection raises HTTP 400."""
-    orchestrator, repo = _build_test_orchestrator(tmp_path)
-    app = create_app(orchestrator=orchestrator, repository=repo)
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(tmp_path)
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
     client = TestClient(app)
 
     res = client.post("/api/collect/run")
@@ -112,10 +176,12 @@ def test_run_now_respects_afternoon_blackout_window(tmp_path: Path) -> None:
         keywords_list=(SearchKeywords(keywords="Python, FastAPI"),),
         location="Bengaluru",
     )
-    orchestrator, repo = _build_test_orchestrator(
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
         tmp_path, clock=blackout_clock, profiles=(profile,)
     )
-    app = create_app(orchestrator=orchestrator, repository=repo)
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
     client = TestClient(app)
 
     res = client.post("/api/collect/run")
@@ -131,10 +197,12 @@ def test_run_now_allows_ignore_blackout_override(tmp_path: Path) -> None:
         keywords_list=(SearchKeywords(keywords="Python, FastAPI"),),
         location="Bengaluru",
     )
-    orchestrator, repo = _build_test_orchestrator(
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
         tmp_path, clock=blackout_clock, profiles=(profile,)
     )
-    app = create_app(orchestrator=orchestrator, repository=repo)
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
     client = TestClient(app)
 
     res = client.post("/api/collect/run?ignore_blackout=true")
@@ -151,8 +219,12 @@ def test_run_now_rejects_concurrent_triggers_with_409(tmp_path: Path) -> None:
         keywords_list=(SearchKeywords(keywords="LLM, AI Engineer"),),
         location="Bengaluru",
     )
-    orchestrator, repo = _build_test_orchestrator(tmp_path, profiles=(profile,))
-    app = create_app(orchestrator=orchestrator, repository=repo)
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path, profiles=(profile,)
+    )
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
     client = TestClient(app)
 
     # Simulate in-flight run
@@ -167,7 +239,7 @@ def test_run_now_rejects_concurrent_triggers_with_409(tmp_path: Path) -> None:
 
 def test_scheduler_lifecycle_in_async_context(tmp_path: Path) -> None:
     """Scheduler start/stop switch operates cleanly without duplicate loops."""
-    orchestrator, _ = _build_test_orchestrator(tmp_path)
+    orchestrator, _, _ = _build_test_orchestrator(tmp_path)
 
     async def _test() -> None:
         assert orchestrator.is_scheduler_active is False
@@ -196,8 +268,12 @@ def test_get_discovered_jobs_endpoint_retrieves_saved_jobs(tmp_path: Path) -> No
         keywords_list=(SearchKeywords(keywords="Python, SQL"),),
         location="Bengaluru",
     )
-    orchestrator, repo = _build_test_orchestrator(tmp_path, profiles=(profile,))
-    app = create_app(orchestrator=orchestrator, repository=repo)
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path, profiles=(profile,)
+    )
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
     client = TestClient(app)
 
     # Execute crawl
@@ -215,7 +291,7 @@ def test_get_discovered_jobs_endpoint_retrieves_saved_jobs(tmp_path: Path) -> No
 
 def test_post_enrich_run_endpoint_enriches_pending_jobs(tmp_path: Path) -> None:
     """POST /api/enrich/run enriches pending jobs in background."""
-    orchestrator, repo = _build_test_orchestrator(tmp_path)
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(tmp_path)
     url = "https://www.linkedin.com/jobs/view/endpoint-123"
     repo.save_jobs(
         [
@@ -243,7 +319,9 @@ def test_post_enrich_run_endpoint_enriches_pending_jobs(tmp_path: Path) -> None:
     )
     orchestrator._enricher = enricher
 
-    app = create_app(orchestrator=orchestrator, repository=repo)
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
     client = TestClient(app)
 
     res = client.post("/api/enrich/run?limit=10")

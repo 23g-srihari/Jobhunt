@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS logs (
     message TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS resumes (
+    slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 4),
+    custom_name TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    raw_markdown TEXT NOT NULL,
+    char_count INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_jobs_collected_at
     ON raw_job_hunt(collected_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_enrichment
