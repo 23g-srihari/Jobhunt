@@ -77,6 +77,7 @@ def upload_resume_json(
         slot=slot,
         custom_name=payload.custom_name,
         raw_markdown=payload.raw_markdown,
+        years_of_experience=payload.years_of_experience,
     )
 
 
@@ -91,12 +92,24 @@ async def upload_resume_file(
     manager: ManagerDep,
     custom_name: Annotated[str, Form(description="Label for this resume")],
     file: Annotated[UploadFile, File(description="Markdown (.md) resume file")],
+    years_of_experience: Annotated[
+        float, Form(description="Years of experience for this profile (0.0 - 50.0)")
+    ] = 0.0,
 ) -> ResumeDetail:
     """Accept strictly .md file upload, validate extension, and save."""
     if slot < 1 or slot > 4:
         raise HTTPException(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail=f"Slot must be between 1 and 4, got {slot}.",
+        )
+
+    if years_of_experience < 0.0 or years_of_experience > 50.0:
+        raise HTTPException(
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+            detail=(
+                "years_of_experience must be between 0.0 and 50.0, "
+                f"got {years_of_experience}."
+            ),
         )
 
     # 1. Enforce strict .md extension
@@ -138,6 +151,7 @@ async def upload_resume_file(
         slot=slot,
         custom_name=clean_name,
         raw_markdown=raw_markdown,
+        years_of_experience=years_of_experience,
     )
 
 
@@ -157,5 +171,5 @@ def delete_resume(slot: int, manager: ManagerDep) -> None:
     if not deleted:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
-            detail=f"No resume found in slot {slot}.",
+            detail=f"No resume found in slot {slot} to delete.",
         )

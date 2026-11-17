@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS logs (
 CREATE TABLE IF NOT EXISTS resumes (
     slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 4),
     custom_name TEXT NOT NULL,
+    years_of_experience REAL NOT NULL DEFAULT 0.0,
     file_name TEXT NOT NULL,
     raw_markdown TEXT NOT NULL,
     char_count INTEGER NOT NULL,
@@ -80,6 +81,14 @@ def init_database(db_path: Path | str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(path) as conn:
         conn.executescript(SCHEMA_SQL)
+        columns = [
+            row[1] for row in conn.execute("PRAGMA table_info(resumes)").fetchall()
+        ]
+        if "years_of_experience" not in columns:
+            conn.execute(
+                "ALTER TABLE resumes ADD COLUMN years_of_experience "
+                "REAL NOT NULL DEFAULT 0.0"
+            )
 
 
 @contextmanager

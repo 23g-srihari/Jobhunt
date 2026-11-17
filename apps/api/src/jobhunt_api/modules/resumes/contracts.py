@@ -17,6 +17,11 @@ class ResumeUploadRequest(BaseModel):
         max_length=100,
         description="User-defined label (e.g. Senior Java Fullstack)",
     )
+    years_of_experience: float = Field(
+        ge=0.0,
+        le=50.0,
+        description="Mandatory years of experience for this profile (0.0 - 50.0)",
+    )
     raw_markdown: str = Field(
         min_length=10,
         description="Raw markdown resume content",
@@ -48,6 +53,7 @@ class ResumeSummary(BaseModel):
 
     slot: int
     custom_name: str
+    years_of_experience: float
     file_name: str
     char_count: int
     created_at: str

@@ -43,6 +43,7 @@ class MockEvaluator(JobMatchEvaluator):
         target: JobMatchTarget,
         resumes: Sequence[ResumeDetail],
     ) -> JobMatchEvaluationResult:
+        assert all(r.years_of_experience >= 0.0 for r in resumes)
         self.concurrent_count += 1
         self.max_observed_concurrency = max(
             self.max_observed_concurrency, self.concurrent_count
@@ -58,7 +59,7 @@ class MockEvaluator(JobMatchEvaluator):
                 slot=r.slot,
                 custom_name=r.custom_name,
                 score=score if r.slot == 1 else max(0, score - 20),
-                reasoning=f"Matched for {r.custom_name}",
+                reasoning=f"Matched for {r.custom_name} ({r.years_of_experience} yrs)",
             )
             for r in resumes
         )
@@ -104,8 +105,10 @@ def test_setup(
     repo = JobHuntRepository(db_file)
     resume_mgr = ResumeStorageManager(db_file, resumes_dir)
 
-    resume_mgr.save_resume(1, "Senior Java Fullstack", "# Skills: Java, Spring Boot")
-    resume_mgr.save_resume(2, "AI Engineer", "# Skills: Python, PyTorch")
+    resume_mgr.save_resume(
+        1, "Senior Java Fullstack", "# Skills: Java, Spring Boot", 7.0
+    )
+    resume_mgr.save_resume(2, "AI Engineer", "# Skills: Python, PyTorch", 3.0)
 
     return repo, resume_mgr
 

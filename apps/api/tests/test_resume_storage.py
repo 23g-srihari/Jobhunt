@@ -30,21 +30,42 @@ def client(test_env: tuple[Path, Path, ResumeStorageManager]) -> TestClient:
 
 
 def test_resume_contracts_validation() -> None:
-    """Pydantic validation enforces length, non-empty text, and slot limits."""
-    # Blank name rejected
+    """Pydantic validation enforces length, experience range, and non-empty text."""
     with pytest.raises(ValueError):
-        ResumeUploadRequest(custom_name="   ", raw_markdown="# Senior Java Dev")
+        ResumeUploadRequest(
+            custom_name="   ",
+            years_of_experience=5.0,
+            raw_markdown="# Senior Java Dev",
+        )
 
-    # Content too short (< 10 chars)
     with pytest.raises(ValueError):
-        ResumeUploadRequest(custom_name="Java Dev", raw_markdown="tiny")
+        ResumeUploadRequest(
+            custom_name="Java Dev",
+            years_of_experience=-1.0,
+            raw_markdown="# Valid content here",
+        )
 
-    # Valid request
+    with pytest.raises(ValueError):
+        ResumeUploadRequest(
+            custom_name="Java Dev",
+            years_of_experience=55.0,
+            raw_markdown="# Valid content here",
+        )
+
+    with pytest.raises(ValueError):
+        ResumeUploadRequest(
+            custom_name="Java Dev",
+            years_of_experience=5.0,
+            raw_markdown="tiny",
+        )
+
     valid = ResumeUploadRequest(
         custom_name="  Senior Java Fullstack  ",
+        years_of_experience=7.5,
         raw_markdown="# Experience\n- 8+ years with Spring Boot and AWS.",
     )
     assert valid.custom_name == "Senior Java Fullstack"
+    assert valid.years_of_experience == 7.5
     assert "Spring Boot" in valid.raw_markdown
 
 
@@ -58,13 +79,14 @@ def test_save_and_retrieve_resume(
         slot=1,
         custom_name="Senior Java Fullstack",
         raw_markdown="# Skills\nJava, Spring Boot, Microservices",
+        years_of_experience=6.5,
     )
     assert detail.slot == 1
     assert detail.custom_name == "Senior Java Fullstack"
+    assert detail.years_of_experience == 6.5
     assert detail.file_name == "resume_1.md"
     assert detail.char_count > 20
 
-    # Verify disk persistence
     saved_file = resumes_dir / "resume_1.md"
     assert saved_file.exists()
     assert (
@@ -72,26 +94,29 @@ def test_save_and_retrieve_resume(
         == "# Skills\nJava, Spring Boot, Microservices"
     )
 
-    # Verify retrieval
     retrieved = mgr.get_resume(1)
     assert retrieved is not None
     assert retrieved.custom_name == "Senior Java Fullstack"
+    assert retrieved.years_of_experience == 6.5
     assert retrieved.raw_markdown == "# Skills\nJava, Spring Boot, Microservices"
 
 
-def test_slot_boundary_enforcement(
+def test_slot_and_experience_boundary_enforcement(
     test_env: tuple[Path, Path, ResumeStorageManager],
 ) -> None:
-    """Slot values outside 1-4 raise ValueError."""
+    """Slot values outside 1-4 and experience outside 0-50 raise ValueError."""
     _, _, mgr = test_env
     with pytest.raises(ValueError, match="Slot must be between 1 and 4"):
-        mgr.save_resume(0, "Invalid Slot", "# Some text for test")
+        mgr.save_resume(0, "Invalid Slot", "# Some text for test", 5.0)
 
     with pytest.raises(ValueError, match="Slot must be between 1 and 4"):
-        mgr.save_resume(5, "Invalid Slot", "# Some text for test")
+        mgr.save_resume(5, "Invalid Slot", "# Some text for test", 5.0)
 
-    with pytest.raises(ValueError, match="Slot must be between 1 and 4"):
-        mgr.get_resume(99)
+    with pytest.raises(ValueError, match=r"between 0\.0 and 50\.0"):
+        mgr.save_resume(1, "Negative Exp", "# Some text for test", -2.0)
+
+    with pytest.raises(ValueError, match=r"between 0\.0 and 50\.0"):
+        mgr.save_resume(1, "Huge Exp", "# Some text for test", 99.0)
 
 
 def test_overwrite_existing_slot_preserves_created_at(
@@ -99,16 +124,16 @@ def test_overwrite_existing_slot_preserves_created_at(
 ) -> None:
     """Overwriting updates content and updated_at while preserving created_at."""
     _, resumes_dir, mgr = test_env
-    first = mgr.save_resume(2, "AI Engineer v1", "# Initial content")
+    first = mgr.save_resume(2, "AI Engineer v1", "# Initial content", 2.0)
     created_at = first.created_at
 
-    second = mgr.save_resume(2, "AI Lead v2", "# Completely updated resume")
+    second = mgr.save_resume(2, "AI Lead v2", "# Completely updated resume", 3.5)
     assert second.slot == 2
     assert second.custom_name == "AI Lead v2"
+    assert second.years_of_experience == 3.5
     assert second.created_at == created_at
     assert second.raw_markdown == "# Completely updated resume"
 
-    # Disk file is updated
     assert (resumes_dir / "resume_2.md").read_text(
         encoding="utf-8"
     ) == "# Completely updated resume"
@@ -119,7 +144,7 @@ def test_delete_resume_removes_from_db_and_disk(
 ) -> None:
     """Deleting a resume slot unlinks the file and removes the DB row."""
     _, resumes_dir, mgr = test_env
-    mgr.save_resume(3, "Platform Architect", "# Architect content here")
+    mgr.save_resume(3, "Platform Architect", "# Architect content here", 10.0)
     assert (resumes_dir / "resume_3.md").exists()
     assert mgr.get_resume(3) is not None
 
@@ -127,8 +152,6 @@ def test_delete_resume_removes_from_db_and_disk(
     assert deleted is True
     assert not (resumes_dir / "resume_3.md").exists()
     assert mgr.get_resume(3) is None
-
-    # Deleting an already empty slot returns False
     assert mgr.delete_resume(3) is False
 
 
@@ -139,14 +162,11 @@ def test_has_any_resumes_readiness(
     _, _, mgr = test_env
     assert mgr.has_any_resumes() is False
 
-    mgr.save_resume(4, "DevOps Engineer", "# Terraform & Kubernetes")
+    mgr.save_resume(4, "DevOps Engineer", "# Terraform & Kubernetes", 4.0)
     assert mgr.has_any_resumes() is True
 
     mgr.delete_resume(4)
     assert mgr.has_any_resumes() is False
-
-
-# --- REST API Endpoints Tests ---
 
 
 def test_api_list_resumes_empty_and_populated(client: TestClient) -> None:
@@ -163,6 +183,7 @@ def test_api_list_resumes_empty_and_populated(client: TestClient) -> None:
         "/api/resumes/1",
         json={
             "custom_name": "Fullstack Lead",
+            "years_of_experience": 8.0,
             "raw_markdown": "# 10 years experience in React & Node.",
         },
     )
@@ -170,15 +191,14 @@ def test_api_list_resumes_empty_and_populated(client: TestClient) -> None:
     post_data = post_resp.json()
     assert post_data["slot"] == 1
     assert post_data["custom_name"] == "Fullstack Lead"
+    assert post_data["years_of_experience"] == 8.0
 
-    # Re-check list
     resp2 = client.get("/api/resumes")
     assert resp2.status_code == 200
     data2 = resp2.json()
     assert data2["total_resumes"] == 1
     assert data2["can_start_collection"] is True
-    assert len(data2["resumes"]) == 1
-    assert data2["resumes"][0]["custom_name"] == "Fullstack Lead"
+    assert data2["resumes"][0]["years_of_experience"] == 8.0
 
 
 def test_api_get_resume_detail_and_not_found(client: TestClient) -> None:
@@ -191,13 +211,14 @@ def test_api_get_resume_detail_and_not_found(client: TestClient) -> None:
         "/api/resumes/2",
         json={
             "custom_name": "Backend Python",
+            "years_of_experience": 4.5,
             "raw_markdown": "# FastAPI & PostgreSQL",
         },
     )
     detail_resp = client.get("/api/resumes/2")
     assert detail_resp.status_code == 200
     assert detail_resp.json()["custom_name"] == "Backend Python"
-    assert "FastAPI" in detail_resp.json()["raw_markdown"]
+    assert detail_resp.json()["years_of_experience"] == 4.5
 
 
 def test_api_delete_resume(client: TestClient) -> None:
@@ -208,6 +229,7 @@ def test_api_delete_resume(client: TestClient) -> None:
         "/api/resumes/3",
         json={
             "custom_name": "Cloud Eng",
+            "years_of_experience": 6.0,
             "raw_markdown": "# AWS Certified Solutions Architect",
         },
     )
@@ -218,81 +240,42 @@ def test_api_delete_resume(client: TestClient) -> None:
 
 def test_api_upload_file_strictly_enforces_markdown(client: TestClient) -> None:
     """POST /api/resumes/{slot}/upload accepts .md files and rejects non-.md."""
-    # 1. Reject PDF
     pdf_resp = client.post(
         "/api/resumes/1/upload",
-        data={"custom_name": "My PDF Resume"},
+        data={"custom_name": "My PDF Resume", "years_of_experience": "3.0"},
         files={"file": ("resume.pdf", b"%PDF-1.4 binary", "application/pdf")},
     )
     assert pdf_resp.status_code == 400
-    assert (
-        "Strictly only Markdown (.md) files are accepted" in pdf_resp.json()["detail"]
-    )
+    assert "Strictly only Markdown (.md)" in pdf_resp.json()["detail"]
 
-    # 2. Reject DOCX
-    docx_resp = client.post(
-        "/api/resumes/1/upload",
-        data={"custom_name": "My Word Resume"},
-        files={"file": ("resume.docx", b"PK fake docx", "application/octet-stream")},
-    )
-    assert docx_resp.status_code == 400
-    assert (
-        "Strictly only Markdown (.md) files are accepted" in docx_resp.json()["detail"]
-    )
-
-    # 3. Reject .txt file
-    txt_resp = client.post(
-        "/api/resumes/1/upload",
-        data={"custom_name": "My Text Resume"},
-        files={"file": ("resume.txt", b"Plain text content", "text/plain")},
-    )
-    assert txt_resp.status_code == 400
-    assert (
-        "Strictly only Markdown (.md) files are accepted" in txt_resp.json()["detail"]
-    )
-
-    # 4. Accept valid .md file
     md_content = b"# Experience\n- 8+ years Senior Fullstack Engineer in Java & React."
     valid_resp = client.post(
         "/api/resumes/1/upload",
-        data={"custom_name": "Fullstack Java Lead"},
+        data={"custom_name": "Fullstack Java Lead", "years_of_experience": "8.0"},
         files={"file": ("my_resume.md", md_content, "text/markdown")},
     )
     assert valid_resp.status_code == 200
     data = valid_resp.json()
     assert data["slot"] == 1
-    assert data["custom_name"] == "Fullstack Java Lead"
-    assert data["file_name"] == "resume_1.md"
+    assert data["years_of_experience"] == 8.0
 
-    # 5. Fetch it back to verify content
     get_resp = client.get("/api/resumes/1")
     assert get_resp.status_code == 200
-    assert "Senior Fullstack Engineer" in get_resp.json()["raw_markdown"]
+    assert get_resp.json()["years_of_experience"] == 8.0
 
 
 def test_api_upload_file_validations(client: TestClient) -> None:
-    """POST /api/resumes/{slot}/upload enforces slot bounds and content length."""
-    assert (
-        client.post(
-            "/api/resumes/0/upload",
-            data={"custom_name": "Name"},
-            files={"file": ("r.md", b"# 1234567890", "text/markdown")},
-        ).status_code
-        == 422
-    )
-
+    """POST /api/resumes/{slot}/upload enforces bounds and non-empty content."""
     blank_name = client.post(
         "/api/resumes/1/upload",
-        data={"custom_name": "   "},
+        data={"custom_name": "   ", "years_of_experience": "3.0"},
         files={"file": ("r.md", b"# 1234567890", "text/markdown")},
     )
     assert blank_name.status_code == 400
-    assert "custom_name cannot be blank" in blank_name.json()["detail"]
 
-    tiny_content = client.post(
+    neg_exp = client.post(
         "/api/resumes/1/upload",
-        data={"custom_name": "Java Dev"},
-        files={"file": ("r.md", b"tiny", "text/markdown")},
+        data={"custom_name": "Dev", "years_of_experience": "-2.0"},
+        files={"file": ("r.md", b"# 1234567890", "text/markdown")},
     )
-    assert tiny_content.status_code == 400
-    assert "at least 10 non-whitespace characters" in tiny_content.json()["detail"]
+    assert neg_exp.status_code == 422

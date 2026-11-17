@@ -24,8 +24,9 @@ class ResumeStorageManager:
         self._validate_slot(slot)
         with get_connection(self._db_path) as conn:
             row = conn.execute(
-                "SELECT slot, custom_name, file_name, raw_markdown, char_count, "
-                "created_at, updated_at FROM resumes WHERE slot = ?",
+                "SELECT slot, custom_name, years_of_experience, file_name, "
+                "raw_markdown, char_count, created_at, updated_at "
+                "FROM resumes WHERE slot = ?",
                 (slot,),
             ).fetchone()
             if not row:
@@ -33,6 +34,7 @@ class ResumeStorageManager:
             return ResumeDetail(
                 slot=row["slot"],
                 custom_name=row["custom_name"],
+                years_of_experience=float(row["years_of_experience"]),
                 file_name=row["file_name"],
                 raw_markdown=row["raw_markdown"],
                 char_count=row["char_count"],
@@ -44,13 +46,15 @@ class ResumeStorageManager:
         """Fetch all configured resumes with full markdown content."""
         with get_connection(self._db_path) as conn:
             rows = conn.execute(
-                "SELECT slot, custom_name, file_name, raw_markdown, char_count, "
-                "created_at, updated_at FROM resumes ORDER BY slot ASC"
+                "SELECT slot, custom_name, years_of_experience, file_name, "
+                "raw_markdown, char_count, created_at, updated_at "
+                "FROM resumes ORDER BY slot ASC"
             ).fetchall()
             return [
                 ResumeDetail(
                     slot=row["slot"],
                     custom_name=row["custom_name"],
+                    years_of_experience=float(row["years_of_experience"]),
                     file_name=row["file_name"],
                     raw_markdown=row["raw_markdown"],
                     char_count=row["char_count"],
@@ -64,14 +68,16 @@ class ResumeStorageManager:
         """List all configured resumes sorted by slot."""
         with get_connection(self._db_path) as conn:
             rows = conn.execute(
-                "SELECT slot, custom_name, file_name, char_count, "
-                "created_at, updated_at FROM resumes ORDER BY slot ASC"
+                "SELECT slot, custom_name, years_of_experience, file_name, "
+                "char_count, created_at, updated_at "
+                "FROM resumes ORDER BY slot ASC"
             ).fetchall()
 
             summaries = [
                 ResumeSummary(
                     slot=row["slot"],
                     custom_name=row["custom_name"],
+                    years_of_experience=float(row["years_of_experience"]),
                     file_name=row["file_name"],
                     char_count=row["char_count"],
                     created_at=row["created_at"],
@@ -80,27 +86,34 @@ class ResumeStorageManager:
                 for row in rows
             ]
             count = len(summaries)
+            can_start = count >= 1 and all(
+                s.years_of_experience is not None and s.years_of_experience >= 0.0
+                for s in summaries
+            )
             return ResumeListResponse(
                 total_resumes=count,
-                can_start_collection=count >= 1,
+                can_start_collection=can_start,
                 resumes=summaries,
             )
 
     def save_resume(
-        self, slot: int, custom_name: str, raw_markdown: str
+        self,
+        slot: int,
+        custom_name: str,
+        raw_markdown: str,
+        years_of_experience: float = 0.0,
     ) -> ResumeDetail:
         """Save or overwrite a resume in a specific slot (1-4)."""
         self._validate_slot(slot)
+        valid_yoe = self._validate_experience(years_of_experience)
         clean_name = custom_name.strip()
         clean_md = raw_markdown.strip()
         now_iso = datetime.now(UTC).isoformat()
         file_name = f"resume_{slot}.md"
         target_file = self._storage_dir / file_name
 
-        # 1. Write to local filesystem
         target_file.write_text(clean_md, encoding="utf-8")
 
-        # 2. Upsert into SQLite
         with get_connection(self._db_path) as conn:
             existing = conn.execute(
                 "SELECT created_at FROM resumes WHERE slot = ?", (slot,)
@@ -110,12 +123,13 @@ class ResumeStorageManager:
             conn.execute(
                 """
                 INSERT INTO resumes (
-                    slot, custom_name, file_name, raw_markdown,
-                    char_count, created_at, updated_at
+                    slot, custom_name, years_of_experience, file_name,
+                    raw_markdown, char_count, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(slot) DO UPDATE SET
                     custom_name = excluded.custom_name,
+                    years_of_experience = excluded.years_of_experience,
                     file_name = excluded.file_name,
                     raw_markdown = excluded.raw_markdown,
                     char_count = excluded.char_count,
@@ -124,6 +138,7 @@ class ResumeStorageManager:
                 (
                     slot,
                     clean_name,
+                    valid_yoe,
                     file_name,
                     clean_md,
                     len(clean_md),
@@ -136,6 +151,7 @@ class ResumeStorageManager:
         return ResumeDetail(
             slot=slot,
             custom_name=clean_name,
+            years_of_experience=valid_yoe,
             file_name=file_name,
             raw_markdown=clean_md,
             char_count=len(clean_md),
@@ -162,10 +178,20 @@ class ResumeStorageManager:
     def has_any_resumes(self) -> bool:
         """Readiness guard: checks if at least 1 resume is configured."""
         with get_connection(self._db_path) as conn:
-            row = conn.execute("SELECT COUNT(*) AS cnt FROM resumes").fetchone()
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM resumes WHERE years_of_experience >= 0.0"
+            ).fetchone()
             return bool(row and row["cnt"] > 0)
 
     @staticmethod
     def _validate_slot(slot: int) -> None:
         if slot < 1 or slot > 4:
             raise ValueError(f"Slot must be between 1 and 4, got {slot}.")
+
+    @staticmethod
+    def _validate_experience(years: float) -> float:
+        if years < 0.0 or years > 50.0:
+            raise ValueError(
+                f"years_of_experience must be between 0.0 and 50.0, got {years}."
+            )
+        return round(float(years), 2)

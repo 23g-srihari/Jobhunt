@@ -45,7 +45,7 @@ class LifecycleRecordingEvaluator(JobMatchEvaluator):
                 slot=r.slot,
                 custom_name=r.custom_name,
                 score=85 if r.slot == best.slot else 50,
-                reasoning=f"Matched {r.custom_name}",
+                reasoning=f"Matched {r.custom_name} with {r.years_of_experience} yrs",
             )
             for r in resumes
         )
@@ -98,7 +98,7 @@ async def test_resume_update_leaves_previously_approved_jobs_untouched(
 ) -> None:
     """Updating a resume's markdown or name only affects future jobs."""
     repo, resume_mgr = lifecycle_setup
-    resume_mgr.save_resume(1, "Initial V1 Profile", "# Java 11 developer")
+    resume_mgr.save_resume(1, "Initial V1 Profile", "# Java 11 developer", 3.0)
 
     job1_id = _seed_one_job(repo, index=1)
     evaluator = LifecycleRecordingEvaluator()
@@ -114,7 +114,7 @@ async def test_resume_update_leaves_previously_approved_jobs_untouched(
     assert approved[0]["match_score"] == 85
 
     # 2. Update Resume 1 to V2
-    resume_mgr.save_resume(1, "Upgraded V2 Profile", "# Java 21 + Spring Boot 3")
+    resume_mgr.save_resume(1, "Upgraded V2 Profile", "# Java 21 + Spring Boot 3", 5.0)
 
     # 3. Process new job 2
     job2_id = _seed_one_job(repo, index=2)
@@ -137,8 +137,8 @@ async def test_resume_deletion_preserves_historical_evaluations(
 ) -> None:
     """Deleting a resume preserves historical approved jobs and adjusts future jobs."""
     repo, resume_mgr = lifecycle_setup
-    resume_mgr.save_resume(1, "Profile One", "# Backend skills")
-    resume_mgr.save_resume(2, "Profile Two", "# AI skills")
+    resume_mgr.save_resume(1, "Profile One", "# Backend skills", 6.0)
+    resume_mgr.save_resume(2, "Profile Two", "# AI skills", 2.0)
 
     job1_id = _seed_one_job(repo, index=1)
     evaluator = LifecycleRecordingEvaluator()
@@ -164,6 +164,7 @@ async def test_resume_deletion_preserves_historical_evaluations(
     supplied_resumes = evaluator.received_resumes[job2_id]
     assert len(supplied_resumes) == 1
     assert supplied_resumes[0].slot == 1
+    assert supplied_resumes[0].years_of_experience == 6.0
 
 
 @pytest.mark.anyio
@@ -172,7 +173,7 @@ async def test_adding_new_resume_only_evaluates_new_pending_jobs(
 ) -> None:
     """A new resume slot is only used for future un-evaluated jobs."""
     repo, resume_mgr = lifecycle_setup
-    resume_mgr.save_resume(1, "Base Profile", "# Core experience")
+    resume_mgr.save_resume(1, "Base Profile", "# Core experience", 2.0)
 
     class LowScoreEvaluator(JobMatchEvaluator):
         async def evaluate_job(
@@ -208,7 +209,7 @@ async def test_adding_new_resume_only_evaluates_new_pending_jobs(
     assert len(repo.get_approved_jobs()) == 0
 
     # User adds a 2nd resume in slot 2
-    resume_mgr.save_resume(2, "Specialist Profile", "# Deep ML")
+    resume_mgr.save_resume(2, "Specialist Profile", "# Deep ML", 5.0)
 
     # Seed job 2
     job2_id = _seed_one_job(repo, index=2)
@@ -224,3 +225,4 @@ async def test_adding_new_resume_only_evaluates_new_pending_jobs(
     assert job1_id not in evaluator2.received_resumes
     assert job2_id in evaluator2.received_resumes
     assert len(evaluator2.received_resumes[job2_id]) == 2
+    assert evaluator2.received_resumes[job2_id][1].years_of_experience == 5.0
