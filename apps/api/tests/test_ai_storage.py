@@ -234,3 +234,50 @@ def test_toggle_job_applied(tmp_path: Path) -> None:
     assert len(unapplied_list) == 1
     assert unapplied_list[0]["is_applied"] == 0
     assert unapplied_list[0]["applied_at"] is None
+
+
+def test_approved_job_stores_all_intelligence_fields(tmp_path: Path) -> None:
+    """Verify storage and retrieval of full career intelligence fields."""
+    repo = JobHuntRepository(tmp_path / "jobhunt.db")
+    job = _make_sample_job("job-intel")
+    repo.save_jobs([job])
+
+    skills = json.dumps(["Python", "FastAPI", "PostgreSQL", "AWS"])
+    gaps = json.dumps(["Kubernetes"])
+    topics = json.dumps(["Asyncio Event Loop", "Indexing in PostgreSQL"])
+    rounds = json.dumps([{"round_number": 1, "round_name": "Screen"}])
+
+    record = ApprovedJobRecord(
+        matched_slot=2,
+        matched_name="Senior Backend Python",
+        score=92,
+        rationale="Top tier fit with 4.5 years experience.",
+        all_scores_json=json.dumps([{"slot": 2, "score": 92}]),
+        experience_required_range="3 - 5 Years",
+        top_matching_skills_json=skills,
+        critical_gaps_json=gaps,
+        salary_estimate="₹28,00,000 - ₹38,00,000 CTC",
+        interview_prep_topics_json=topics,
+        interview_rounds_json=rounds,
+        referral_message="Hi [Name], I noticed the Senior Backend opening...",
+    )
+    repo.save_ai_evaluation_result(
+        job.job_id,
+        "APPROVED",
+        approved_record=record,
+    )
+
+    rows = repo.get_approved_jobs()
+    assert len(rows) == 1
+    saved = rows[0]
+    assert saved["matched_resume_slot"] == 2
+    assert saved["matched_resume_name"] == "Senior Backend Python"
+    assert saved["match_score"] == 92
+    assert saved["experience_required_range"] == "3 - 5 Years"
+    assert "Top tier fit" in str(saved["match_rationale"])
+    assert "FastAPI" in str(saved["top_matching_skills"])
+    assert "Kubernetes" in str(saved["critical_gaps"])
+    assert "₹28,00,000" in str(saved["salary_estimate"])
+    assert "Asyncio Event Loop" in str(saved["interview_prep_topics"])
+    assert "Screen" in str(saved["interview_rounds_json"])
+    assert "Senior Backend opening" in str(saved["referral_message"])

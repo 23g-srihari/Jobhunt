@@ -1,6 +1,8 @@
 """AI Job-to-Resume Matching module."""
 
 from .contracts import (
+    ExperienceVerdict,
+    InterviewRound,
     JobMatchEvaluationResult,
     JobMatchTarget,
     MatchBatchReport,
@@ -11,6 +13,8 @@ from .evaluator import JobMatchEvaluator
 from .service import JobMatchingBatchEngine
 
 __all__ = [
+    "ExperienceVerdict",
+    "InterviewRound",
     "JobMatchEvaluationResult",
     "JobMatchEvaluator",
     "JobMatchTarget",

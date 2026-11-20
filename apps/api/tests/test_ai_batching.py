@@ -19,6 +19,7 @@ from jobhunt_api.modules.collection.storage import (
     init_database,
 )
 from jobhunt_api.modules.matching import (
+    InterviewRound,
     JobMatchEvaluationResult,
     JobMatchEvaluator,
     JobMatchingBatchEngine,
@@ -58,8 +59,9 @@ class MockEvaluator(JobMatchEvaluator):
             ResumeEvaluation(
                 slot=r.slot,
                 custom_name=r.custom_name,
+                years_of_experience=r.years_of_experience,
                 score=score if r.slot == 1 else max(0, score - 20),
-                reasoning=f"Matched for {r.custom_name} ({r.years_of_experience} yrs)",
+                reasoning=f"Matched for {r.custom_name}",
             )
             for r in resumes
         )
@@ -70,7 +72,20 @@ class MockEvaluator(JobMatchEvaluator):
             best_slot=best_resume.slot,
             best_resume_name=best_resume.custom_name,
             highest_score=score,
+            experience_required_range="3 - 5 Years",
             key_match_summary=f"Evaluation summary with score {score}%",
+            top_matching_skills=["Python", "FastAPI"],
+            critical_gaps=["Kubernetes"],
+            salary_estimate="₹25L - ₹35L CTC",
+            interview_prep_topics=["System Design", "Asyncio"],
+            interview_rounds=[
+                InterviewRound(
+                    round_number=1,
+                    round_name="Screen",
+                    focus_areas="Background and experience",
+                )
+            ],
+            referral_message="Hi [Name], reaching out regarding the role...",
         )
 
 
@@ -149,6 +164,9 @@ async def test_batch_engine_concurrency_and_threshold(
     approved = repo.get_approved_jobs()
     assert len(approved) == 4
     assert approved[0]["match_score"] == 92
+    assert approved[0]["salary_estimate"] == "₹25L - ₹35L CTC"
+    assert approved[0]["experience_required_range"] == "3 - 5 Years"
+    assert "reaching out" in str(approved[0]["referral_message"])
     assert approved[1]["match_score"] == 85
     assert approved[2]["match_score"] == 78
     assert approved[3]["match_score"] == 70
@@ -222,6 +240,7 @@ async def test_batch_engine_drain_graceful_stop(
                     ResumeEvaluation(
                         slot=r.slot,
                         custom_name=r.custom_name,
+                        years_of_experience=r.years_of_experience,
                         score=80,
                         reasoning="Fit",
                     )

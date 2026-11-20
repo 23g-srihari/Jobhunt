@@ -44,6 +44,7 @@ class LifecycleRecordingEvaluator(JobMatchEvaluator):
             ResumeEvaluation(
                 slot=r.slot,
                 custom_name=r.custom_name,
+                years_of_experience=r.years_of_experience,
                 score=85 if r.slot == best.slot else 50,
                 reasoning=f"Matched {r.custom_name} with {r.years_of_experience} yrs",
             )
@@ -184,6 +185,7 @@ async def test_adding_new_resume_only_evaluates_new_pending_jobs(
                     ResumeEvaluation(
                         slot=r.slot,
                         custom_name=r.custom_name,
+                        years_of_experience=r.years_of_experience,
                         score=55,
                         reasoning="Under qualified",
                     )

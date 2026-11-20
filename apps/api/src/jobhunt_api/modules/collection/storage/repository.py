@@ -18,6 +18,13 @@ class ApprovedJobRecord:
     score: int
     rationale: str
     all_scores_json: str
+    experience_required_range: str = "Not specified"
+    top_matching_skills_json: str = "[]"
+    critical_gaps_json: str = "[]"
+    salary_estimate: str = "Market Rate (Location not specified)"
+    interview_prep_topics_json: str = "[]"
+    interview_rounds_json: str = "[]"
+    referral_message: str = ""
 
 
 class JobHuntRepository:
@@ -39,47 +46,38 @@ class JobHuntRepository:
 
         query = """
         INSERT INTO raw_job_hunt (
-            job_id, source, role, company, location,
-            job_link, direct_job_link, date_posted, description,
-            enrichment_status, enriched_at, ai_status, is_remote, collected_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+            job_id, source, role, company, location, job_link,
+            direct_job_link, date_posted, description, enrichment_status,
+            enriched_at, is_remote, collected_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(job_id) DO UPDATE SET
-            collected_at = excluded.collected_at,
-            description = COALESCE(raw_job_hunt.description, excluded.description),
+            date_posted = COALESCE(excluded.date_posted, raw_job_hunt.date_posted),
+            description = COALESCE(excluded.description, raw_job_hunt.description),
             enrichment_status = CASE
-                WHEN excluded.description IS NOT NULL AND excluded.description != ''
-                    THEN 'ENRICHED'
-                ELSE raw_job_hunt.enrichment_status
+                WHEN raw_job_hunt.enrichment_status = 'ENRICHED' THEN 'ENRICHED'
+                ELSE excluded.enrichment_status
             END,
-            enriched_at = CASE
-                WHEN excluded.description IS NOT NULL AND excluded.description != ''
-                    THEN excluded.enriched_at
-                ELSE raw_job_hunt.enriched_at
-            END;
+            enriched_at = COALESCE(excluded.enriched_at, raw_job_hunt.enriched_at),
+            collected_at = excluded.collected_at;
         """
-        rows = []
-        for job in jobs:
-            has_desc = bool(job.description and job.description.strip())
-            status = "ENRICHED" if has_desc else "PENDING"
-            enriched_at = job.collected_at.isoformat() if has_desc else None
-            rows.append(
-                (
-                    job.job_id,
-                    job.source.value,
-                    job.role,
-                    job.company,
-                    job.location,
-                    str(job.job_link),
-                    str(job.direct_job_link) if job.direct_job_link else None,
-                    job.date_posted.isoformat() if job.date_posted else None,
-                    job.description,
-                    status,
-                    enriched_at,
-                    1 if job.is_remote else 0,
-                    job.collected_at.isoformat(),
-                )
+        rows = [
+            (
+                j.job_id,
+                j.source.value,
+                j.role,
+                j.company,
+                j.location,
+                str(j.job_link),
+                str(j.direct_job_link) if j.direct_job_link else None,
+                j.date_posted.isoformat() if j.date_posted else None,
+                j.description,
+                "ENRICHED" if j.description else "PENDING",
+                j.collected_at.isoformat() if j.description else None,
+                1 if j.is_remote else 0,
+                j.collected_at.isoformat(),
             )
-
+            for j in jobs
+        ]
         with get_connection(self._db_path) as conn:
             conn.executemany(query, rows)
             conn.commit()
@@ -90,12 +88,33 @@ class JobHuntRepository:
         query = """
         SELECT job_id, source, role, company, location, job_link,
                direct_job_link, date_posted, description, enrichment_status,
-               enriched_at, ai_status, ai_evaluated_at, is_remote, collected_at
-        FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?
+               enriched_at, is_remote, collected_at
+        FROM raw_job_hunt
+        ORDER BY collected_at DESC
+        LIMIT ?;
         """
         with get_connection(self._db_path) as conn:
             cursor = conn.execute(query, (limit,))
             return [dict(row) for row in cursor.fetchall()]
+
+    def update_job_description(
+        self,
+        job_id: str,
+        description: str | None,
+        *,
+        status: str = "ENRICHED",
+    ) -> None:
+        """Update job record with enriched description and status."""
+        query = """
+        UPDATE raw_job_hunt
+        SET description = ?,
+            enrichment_status = ?,
+            enriched_at = datetime('now')
+        WHERE job_id = ?;
+        """
+        with get_connection(self._db_path) as conn:
+            conn.execute(query, (description, status, job_id))
+            conn.commit()
 
     def save_log(
         self,
@@ -162,43 +181,29 @@ class JobHuntRepository:
             cursor = conn.execute(query, params)
             return [dict(row) for row in cursor.fetchall()]
 
-    def update_job_description(
-        self,
-        job_id: str,
-        description: str | None,
-        *,
-        status: str = "ENRICHED",
-    ) -> None:
-        """Update job record with enriched description and status."""
-        query = """
-        UPDATE raw_job_hunt
-        SET description = ?,
-            enrichment_status = ?,
-            enriched_at = datetime('now')
-        WHERE job_id = ?;
-        """
-        with get_connection(self._db_path) as conn:
-            conn.execute(query, (description, status, job_id))
-            conn.commit()
-
     def get_pending_ai_jobs(
         self,
-        limit: int = 50,
+        limit: int | None = None,
     ) -> list[dict[str, object]]:
-        """Return enriched jobs awaiting AI resume matching evaluation."""
-        query = """
-        SELECT job_id, source, role, company, location, job_link,
-               description, is_remote, collected_at
+        """Return enriched jobs awaiting AI evaluation with meaningful text."""
+        base_query = """
+        SELECT job_id, role, company, location, description, is_remote,
+               date_posted, collected_at
         FROM raw_job_hunt
         WHERE enrichment_status = 'ENRICHED'
           AND ai_status = 'PENDING'
-          AND description IS NOT NULL
           AND length(description) >= 50
         ORDER BY collected_at DESC
-        LIMIT ?;
         """
+        if limit is not None:
+            query = f"{base_query} LIMIT ?;"
+            params: tuple[object, ...] = (limit,)
+        else:
+            query = f"{base_query};"
+            params = ()
+
         with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, (limit,))
+            cursor = conn.execute(query, params)
             return [dict(row) for row in cursor.fetchall()]
 
     def save_ai_evaluation_result(
@@ -211,7 +216,6 @@ class JobHuntRepository:
         """Record AI evaluation outcome; insert into ai_approved_jobs if >= 70%."""
         now_iso = datetime.now(UTC).isoformat()
         with get_connection(self._db_path) as conn:
-            # 1. Update raw_job_hunt status
             conn.execute(
                 """
                 UPDATE raw_job_hunt
@@ -222,20 +226,28 @@ class JobHuntRepository:
                 (ai_status, now_iso, job_id),
             )
 
-            # 2. If approved, upsert into ai_approved_jobs
             if ai_status == "APPROVED" and approved_record is not None:
                 conn.execute(
                     """
                     INSERT INTO ai_approved_jobs (
                         job_id, matched_resume_slot, matched_resume_name,
-                        match_score, match_rationale, all_scores_json,
-                        is_applied, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                        match_score, experience_required_range, match_rationale,
+                        top_matching_skills, critical_gaps, salary_estimate,
+                        interview_prep_topics, interview_rounds_json,
+                        referral_message, all_scores_json, is_applied, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                     ON CONFLICT(job_id) DO UPDATE SET
                         matched_resume_slot = excluded.matched_resume_slot,
                         matched_resume_name = excluded.matched_resume_name,
                         match_score = excluded.match_score,
+                        experience_required_range = excluded.experience_required_range,
                         match_rationale = excluded.match_rationale,
+                        top_matching_skills = excluded.top_matching_skills,
+                        critical_gaps = excluded.critical_gaps,
+                        salary_estimate = excluded.salary_estimate,
+                        interview_prep_topics = excluded.interview_prep_topics,
+                        interview_rounds_json = excluded.interview_rounds_json,
+                        referral_message = excluded.referral_message,
                         all_scores_json = excluded.all_scores_json;
                     """,
                     (
@@ -243,7 +255,14 @@ class JobHuntRepository:
                         approved_record.matched_slot,
                         approved_record.matched_name,
                         approved_record.score,
+                        approved_record.experience_required_range,
                         approved_record.rationale,
+                        approved_record.top_matching_skills_json,
+                        approved_record.critical_gaps_json,
+                        approved_record.salary_estimate,
+                        approved_record.interview_prep_topics_json,
+                        approved_record.interview_rounds_json,
+                        approved_record.referral_message,
                         approved_record.all_scores_json,
                         now_iso,
                     ),
@@ -268,7 +287,10 @@ class JobHuntRepository:
         SELECT a.id, a.job_id, r.role, r.company, r.location, r.job_link,
                r.direct_job_link, r.date_posted, r.is_remote, r.source,
                a.matched_resume_slot, a.matched_resume_name, a.match_score,
-               a.match_rationale, a.all_scores_json, a.is_applied,
+               a.experience_required_range, a.match_rationale,
+               a.top_matching_skills, a.critical_gaps, a.salary_estimate,
+               a.interview_prep_topics, a.interview_rounds_json,
+               a.referral_message, a.all_scores_json, a.is_applied,
                a.applied_at, a.created_at
         FROM ai_approved_jobs a
         JOIN raw_job_hunt r ON a.job_id = r.job_id

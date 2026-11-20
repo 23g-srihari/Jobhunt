@@ -53,7 +53,14 @@ CREATE TABLE IF NOT EXISTS ai_approved_jobs (
     matched_resume_slot INTEGER NOT NULL,
     matched_resume_name TEXT NOT NULL,
     match_score INTEGER NOT NULL CHECK(match_score BETWEEN 70 AND 100),
+    experience_required_range TEXT NOT NULL DEFAULT 'Not specified',
     match_rationale TEXT NOT NULL,
+    top_matching_skills TEXT NOT NULL DEFAULT '[]',
+    critical_gaps TEXT NOT NULL DEFAULT '[]',
+    salary_estimate TEXT NOT NULL DEFAULT 'Market Rate (Location not specified)',
+    interview_prep_topics TEXT NOT NULL DEFAULT '[]',
+    interview_rounds_json TEXT NOT NULL DEFAULT '[]',
+    referral_message TEXT NOT NULL DEFAULT '',
     all_scores_json TEXT NOT NULL,
     is_applied INTEGER DEFAULT 0,
     applied_at TEXT,
@@ -75,20 +82,46 @@ CREATE INDEX IF NOT EXISTS idx_approved_created_at
 """
 
 
+def _migrate_columns_if_missing(conn: sqlite3.Connection) -> None:
+    """Safely apply schema additions to existing SQLite tables."""
+    resume_cols = [
+        row[1] for row in conn.execute("PRAGMA table_info(resumes)").fetchall()
+    ]
+    if "years_of_experience" not in resume_cols:
+        conn.execute(
+            "ALTER TABLE resumes ADD COLUMN years_of_experience "
+            "REAL NOT NULL DEFAULT 0.0"
+        )
+
+    app_cols = [
+        row[1] for row in conn.execute("PRAGMA table_info(ai_approved_jobs)").fetchall()
+    ]
+    migrations: list[tuple[str, str]] = [
+        ("experience_required_range", "TEXT NOT NULL DEFAULT 'Not specified'"),
+        ("top_matching_skills", "TEXT NOT NULL DEFAULT '[]'"),
+        ("critical_gaps", "TEXT NOT NULL DEFAULT '[]'"),
+        (
+            "salary_estimate",
+            "TEXT NOT NULL DEFAULT 'Market Rate (Location not specified)'",
+        ),
+        ("interview_prep_topics", "TEXT NOT NULL DEFAULT '[]'"),
+        ("interview_rounds_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("referral_message", "TEXT NOT NULL DEFAULT ''"),
+    ]
+    for col_name, col_def in migrations:
+        if col_name not in app_cols:
+            conn.execute(
+                f"ALTER TABLE ai_approved_jobs ADD COLUMN {col_name} {col_def}"
+            )
+
+
 def init_database(db_path: Path | str) -> None:
     """Initialize SQLite database with WAL mode and required tables."""
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(path) as conn:
         conn.executescript(SCHEMA_SQL)
-        columns = [
-            row[1] for row in conn.execute("PRAGMA table_info(resumes)").fetchall()
-        ]
-        if "years_of_experience" not in columns:
-            conn.execute(
-                "ALTER TABLE resumes ADD COLUMN years_of_experience "
-                "REAL NOT NULL DEFAULT 0.0"
-            )
+        _migrate_columns_if_missing(conn)
 
 
 @contextmanager

@@ -141,6 +141,8 @@ class JobMatchingBatchEngine:
         company = str(job.get("company") or "Unknown")
         location = str(job.get("location") or "")
         desc = str(job.get("description") or "")
+        is_remote = bool(job.get("is_remote", False))
+        date_posted = str(job["date_posted"]) if job.get("date_posted") else None
 
         target = JobMatchTarget(
             job_id=job_id,
@@ -148,6 +150,8 @@ class JobMatchingBatchEngine:
             company=company,
             location=location,
             description=desc,
+            is_remote=is_remote,
+            date_posted=date_posted,
         )
 
         try:
@@ -157,6 +161,10 @@ class JobMatchingBatchEngine:
             )
 
             scores_json = json.dumps([e.model_dump() for e in result.evaluations])
+            top_skills_json = json.dumps(result.top_matching_skills)
+            critical_gaps_json = json.dumps(result.critical_gaps)
+            rounds_json = json.dumps([r.model_dump() for r in result.interview_rounds])
+            topics_json = json.dumps(result.interview_prep_topics)
 
             if result.highest_score >= self._threshold:
                 record = ApprovedJobRecord(
@@ -165,6 +173,13 @@ class JobMatchingBatchEngine:
                     score=result.highest_score,
                     rationale=result.key_match_summary,
                     all_scores_json=scores_json,
+                    experience_required_range=result.experience_required_range,
+                    top_matching_skills_json=top_skills_json,
+                    critical_gaps_json=critical_gaps_json,
+                    salary_estimate=result.salary_estimate,
+                    interview_prep_topics_json=topics_json,
+                    interview_rounds_json=rounds_json,
+                    referral_message=result.referral_message,
                 )
                 self._repo.save_ai_evaluation_result(
                     job_id=job_id,
