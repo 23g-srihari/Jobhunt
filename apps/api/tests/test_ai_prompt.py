@@ -149,11 +149,25 @@ def test_build_matching_user_prompt_raises_on_more_than_four_resumes() -> None:
 
 def test_build_matching_user_prompt_includes_all_metadata_and_yoe_badges() -> None:
     target = _sample_target(company="Acme Corp", location="Bengaluru", is_remote=True)
+    # Pass in reverse order (slot 2 before slot 1) to test deterministic sorting
     resumes = [
-        _sample_resume(slot=1, name="AI Engineer", yoe=1.5),
         _sample_resume(slot=2, name="Senior Backend", yoe=4.0),
+        _sample_resume(slot=1, name="AI Engineer", yoe=1.5),
     ]
     prompt = build_matching_user_prompt(target, resumes)
+
+    # Verify Resumes appear first (before target job) for prefix caching
+    resume_pos = prompt.find("### CANDIDATE RESUMES TO EVALUATE")
+    schema_pos = prompt.find("### MANDATORY JSON OUTPUT SCHEMA")
+    job_pos = prompt.find("### TARGET JOB POSTING TO EVALUATE")
+
+    err = "Prefix must be Resumes + Schema, suffix must be Job"
+    assert resume_pos < schema_pos < job_pos, err
+
+    # Verify deterministic sorting (Slot 1 before Slot 2)
+    slot1_pos = prompt.find("SLOT 1: AI Engineer")
+    slot2_pos = prompt.find("SLOT 2: Senior Backend")
+    assert slot1_pos < slot2_pos, "Resumes must be deterministically sorted by slot"
 
     assert "Role: Senior Python Engineer" in prompt
     assert "Company: Acme Corp" in prompt
@@ -161,9 +175,6 @@ def test_build_matching_user_prompt_includes_all_metadata_and_yoe_badges() -> No
     assert "Remote: Yes" in prompt
     assert "Verified Candidate Experience: 1.5 Years" in prompt
     assert "Verified Candidate Experience: 4.0 Years" in prompt
-    assert "RESUME SLOT 1: AI Engineer" in prompt
-    assert "RESUME SLOT 2: Senior Backend" in prompt
-    assert "MANDATORY JSON OUTPUT SCHEMA" in prompt
 
 
 def test_build_matching_user_prompt_normalizes_unspecified_fields() -> None:

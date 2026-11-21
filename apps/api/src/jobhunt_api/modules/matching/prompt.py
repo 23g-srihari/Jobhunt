@@ -116,11 +116,26 @@ def build_matching_user_prompt(
     target: JobMatchTarget,
     resumes: Sequence[ResumeDetail],
 ) -> str:
-    """Format single job target and 1-4 resumes with explicit YoE badges and schema."""
+    """Format prompt with static resumes FIRST and dynamic JD LAST for caching."""
     if not resumes:
         raise ValueError("At least 1 active resume is required for AI evaluation.")
     if len(resumes) > 4:
         raise ValueError(f"Maximum 4 resumes supported, got {len(resumes)}.")
+
+    # Sort resumes deterministically by slot to guarantee identical prefix for caching
+    sorted_resumes = sorted(resumes, key=lambda r: r.slot)
+
+    resume_sections: list[str] = []
+    for r in sorted_resumes:
+        sanitized_resume = sanitize_text(r.raw_markdown)
+        resume_sections.append(
+            f"--- CANDIDATE RESUME (SLOT {r.slot}: {r.custom_name}) ---\n"
+            f"Verified Candidate Experience: {r.years_of_experience:.1f} Years\n"
+            f"Resume Content:\n{sanitized_resume}\n"
+        )
+
+    resumes_text = "\n".join(resume_sections)
+    schema_json = json.dumps(JobMatchEvaluationResult.model_json_schema(), indent=2)
 
     sanitized_desc = sanitize_text(target.description) or "No description provided."
     company = target.company.strip() if target.company else ""
@@ -131,30 +146,18 @@ def build_matching_user_prompt(
 
     remote_label = "Yes" if target.is_remote else "No"
 
-    resume_sections: list[str] = []
-    for r in resumes:
-        sanitized_resume = sanitize_text(r.raw_markdown)
-        resume_sections.append(
-            f"--- RESUME SLOT {r.slot}: {r.custom_name} ---\n"
-            f"Verified Candidate Experience: {r.years_of_experience:.1f} Years\n"
-            f"Resume Content:\n{sanitized_resume}\n"
-        )
-
-    resumes_text = "\n".join(resume_sections)
-    schema_json = json.dumps(JobMatchEvaluationResult.model_json_schema(), indent=2)
-
     return (
+        f"### CANDIDATE RESUMES TO EVALUATE ({len(sorted_resumes)} active profiles)\n"
+        f"{resumes_text}\n"
+        f"### MANDATORY JSON OUTPUT SCHEMA\n"
+        f"Respond ONLY with a single JSON object adhering strictly to this schema:\n"
+        f"{schema_json}\n\n"
         f"### TARGET JOB POSTING TO EVALUATE\n"
         f"- Role: {target.role}\n"
         f"- Company: {company_label}\n"
         f"- Location: {location_label}\n"
         f"- Remote: {remote_label}\n"
-        f"- Description:\n{sanitized_desc}\n\n"
-        f"### CANDIDATE RESUMES TO EVALUATE ({len(resumes)} profiles)\n"
-        f"{resumes_text}\n"
-        f"### MANDATORY JSON OUTPUT SCHEMA\n"
-        f"Respond ONLY with a single JSON object adhering strictly to this schema:\n"
-        f"{schema_json}"
+        f"- Description:\n{sanitized_desc}"
     )
 
 
