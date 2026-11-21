@@ -10,6 +10,12 @@ from .contracts import (
     ResumeEvaluation,
 )
 from .evaluator import JobMatchEvaluator
+from .prompt import (
+    build_matching_user_prompt,
+    extract_json_from_llm_response,
+    parse_llm_matching_response,
+    sanitize_text,
+)
 from .service import JobMatchingBatchEngine
 
 __all__ = [
@@ -22,4 +28,8 @@ __all__ = [
     "MatchBatchReport",
     "MatchingEngineConfig",
     "ResumeEvaluation",
+    "build_matching_user_prompt",
+    "extract_json_from_llm_response",
+    "parse_llm_matching_response",
+    "sanitize_text",
 ]
