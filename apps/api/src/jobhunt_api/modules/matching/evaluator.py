@@ -7,6 +7,10 @@ from ..resumes import ResumeDetail
 from .contracts import JobMatchEvaluationResult, JobMatchTarget
 
 
+class EvaluationFatalError(Exception):
+    """Fatal non-transient evaluator error that trips the batch circuit breaker."""
+
+
 class JobMatchEvaluator(ABC):
     """Abstract port for evaluating a single job posting against candidate resumes."""
 

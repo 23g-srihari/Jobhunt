@@ -1,5 +1,16 @@
 """AI Job-to-Resume Matching module."""
 
+from .adapters.openrouter import (
+    OpenRouterAuthenticationError,
+    OpenRouterConfigurationError,
+    OpenRouterCreditExhaustedError,
+    OpenRouterDailyLimitError,
+    OpenRouterError,
+    OpenRouterEvaluator,
+    OpenRouterFatalError,
+    OpenRouterModelUnavailableError,
+    OpenRouterTransientError,
+)
 from .contracts import (
     ExperienceVerdict,
     InterviewRound,
@@ -9,7 +20,7 @@ from .contracts import (
     MatchingEngineConfig,
     ResumeEvaluation,
 )
-from .evaluator import JobMatchEvaluator
+from .evaluator import EvaluationFatalError, JobMatchEvaluator
 from .prompt import (
     SYSTEM_PROMPT,
     build_matching_user_prompt,
@@ -37,6 +48,7 @@ __all__ = [
     "DEFAULT_MATCH_THRESHOLD",
     "DEFAULT_SELECTED_MODEL",
     "SYSTEM_PROMPT",
+    "EvaluationFatalError",
     "ExperienceVerdict",
     "InterviewRound",
     "JobMatchEvaluationResult",
@@ -49,6 +61,15 @@ __all__ = [
     "MatchingSettingsManager",
     "MatchingSettingsPublic",
     "MatchingSettingsUpdate",
+    "OpenRouterAuthenticationError",
+    "OpenRouterConfigurationError",
+    "OpenRouterCreditExhaustedError",
+    "OpenRouterDailyLimitError",
+    "OpenRouterError",
+    "OpenRouterEvaluator",
+    "OpenRouterFatalError",
+    "OpenRouterModelUnavailableError",
+    "OpenRouterTransientError",
     "ResumeEvaluation",
     "build_matching_user_prompt",
     "extract_json_from_llm_response",

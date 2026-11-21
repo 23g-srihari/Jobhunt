@@ -14,7 +14,7 @@ from .contracts import (
     MatchBatchReport,
     MatchingEngineConfig,
 )
-from .evaluator import JobMatchEvaluator
+from .evaluator import EvaluationFatalError, JobMatchEvaluator
 
 LogEmitter = Callable[[str, str], None]
 
@@ -201,6 +201,17 @@ class JobMatchingBatchEngine:
             )
             return "REJECTED"
 
+        except EvaluationFatalError as fatal_exc:
+            self.request_stop()
+            self._repo.save_ai_evaluation_result(
+                job_id=job_id,
+                ai_status="FAILED",
+            )
+            self._emit_log(
+                "ERROR",
+                f"Circuit breaker tripped on job {job_id}: {fatal_exc}. Halting batch.",
+            )
+            return "CANCELLED"
         except Exception as exc:
             self._repo.save_ai_evaluation_result(
                 job_id=job_id,
