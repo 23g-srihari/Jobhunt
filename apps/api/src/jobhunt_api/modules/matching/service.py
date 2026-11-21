@@ -196,6 +196,8 @@ class JobMatchingBatchEngine:
             self._repo.save_ai_evaluation_result(
                 job_id=job_id,
                 ai_status="REJECTED",
+                ai_score=result.highest_score,
+                ai_remark=result.key_match_summary,
             )
             return "REJECTED"
 

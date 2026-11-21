@@ -212,18 +212,24 @@ class JobHuntRepository:
         ai_status: str,
         *,
         approved_record: ApprovedJobRecord | None = None,
+        ai_score: int | None = None,
+        ai_remark: str | None = None,
     ) -> None:
         """Record AI evaluation outcome; insert into ai_approved_jobs if >= 70%."""
         now_iso = datetime.now(UTC).isoformat()
         with get_connection(self._db_path) as conn:
+            score = approved_record.score if approved_record else ai_score
+            remark = approved_record.rationale if approved_record else ai_remark
             conn.execute(
                 """
                 UPDATE raw_job_hunt
                 SET ai_status = ?,
+                    ai_score = ?,
+                    ai_remark = ?,
                     ai_evaluated_at = ?
                 WHERE job_id = ?;
                 """,
-                (ai_status, now_iso, job_id),
+                (ai_status, score, remark, now_iso, job_id),
             )
 
             if ai_status == "APPROVED" and approved_record is not None:

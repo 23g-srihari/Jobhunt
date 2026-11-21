@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS raw_job_hunt (
     enrichment_status TEXT NOT NULL DEFAULT 'PENDING',
     enriched_at TEXT,
     ai_status TEXT NOT NULL DEFAULT 'PENDING',
+    ai_score INTEGER DEFAULT NULL,
+    ai_remark TEXT DEFAULT NULL,
     ai_evaluated_at TEXT,
     is_remote INTEGER DEFAULT 0,
     collected_at TEXT NOT NULL
@@ -84,6 +86,18 @@ CREATE INDEX IF NOT EXISTS idx_approved_created_at
 
 def _migrate_columns_if_missing(conn: sqlite3.Connection) -> None:
     """Safely apply schema additions to existing SQLite tables."""
+    raw_cols = [
+        row[1] for row in conn.execute("PRAGMA table_info(raw_job_hunt)").fetchall()
+    ]
+    if "ai_score" not in raw_cols:
+        conn.execute(
+            "ALTER TABLE raw_job_hunt ADD COLUMN ai_score INTEGER DEFAULT NULL"
+        )
+    if "ai_remark" not in raw_cols:
+        conn.execute(
+            "ALTER TABLE raw_job_hunt ADD COLUMN ai_remark TEXT DEFAULT NULL"
+        )
+
     resume_cols = [
         row[1] for row in conn.execute("PRAGMA table_info(resumes)").fetchall()
     ]

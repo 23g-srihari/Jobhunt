@@ -140,6 +140,8 @@ def test_save_ai_evaluation_rejected_does_not_insert_approved(
     repo.save_ai_evaluation_result(
         job.job_id,
         "REJECTED",
+        ai_score=45,
+        ai_remark="Under-experienced: Job requires 5+ years, candidate has 1.5 years.",
     )
 
     approved = repo.get_approved_jobs()
@@ -147,11 +149,13 @@ def test_save_ai_evaluation_rejected_does_not_insert_approved(
 
     with get_connection(repo.db_path) as conn:
         row = conn.execute(
-            "SELECT ai_status FROM raw_job_hunt WHERE job_id = ?",
+            "SELECT ai_status, ai_score, ai_remark FROM raw_job_hunt WHERE job_id = ?",
             (job.job_id,),
         ).fetchone()
         assert row is not None
         assert row["ai_status"] == "REJECTED"
+        assert row["ai_score"] == 45
+        assert "Under-experienced" in str(row["ai_remark"])
 
 
 def test_cascade_delete_purges_approved_jobs(tmp_path: Path) -> None:
