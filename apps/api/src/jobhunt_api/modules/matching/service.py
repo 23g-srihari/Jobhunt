@@ -5,9 +5,11 @@ import contextlib
 import json
 import time
 from collections.abc import Callable, Sequence
+from typing import cast
 
 from ..collection.storage.repository import ApprovedJobRecord, JobHuntRepository
 from ..resumes import ResumeDetail, ResumeStorageManager
+from .adapters.openrouter import OpenRouterEvaluator
 from .contracts import (
     JobMatchEvaluationResult,
     JobMatchTarget,
@@ -15,6 +17,7 @@ from .contracts import (
     MatchingEngineConfig,
 )
 from .evaluator import EvaluationFatalError, JobMatchEvaluator
+from .settings import MatchingSettingsManager
 
 LogEmitter = Callable[[str, str], None]
 
@@ -26,7 +29,7 @@ class JobMatchingBatchEngine:
         self,
         repository: JobHuntRepository,
         resume_manager: ResumeStorageManager,
-        evaluator: JobMatchEvaluator,
+        evaluator: JobMatchEvaluator | None = None,
         *,
         config: MatchingEngineConfig | None = None,
         log_emitter: LogEmitter | None = None,
@@ -35,6 +38,11 @@ class JobMatchingBatchEngine:
         self._resume_mgr = resume_manager
         self._evaluator = evaluator
         cfg = config or MatchingEngineConfig()
+        self._settings_mgr = (
+            cast(MatchingSettingsManager, cfg.settings_manager)
+            if cfg.settings_manager
+            else None
+        )
         self._concurrency = max(1, cfg.concurrency)
         self._threshold = cfg.match_threshold
         self._limit = max(1, cfg.limit)
@@ -80,10 +88,27 @@ class JobMatchingBatchEngine:
                 duration_seconds=0.0,
             )
 
+        evaluator = self._evaluator
+        concurrency = self._concurrency
+        threshold = self._threshold
+        if self._settings_mgr is not None:
+            settings = self._settings_mgr.get_settings()
+            concurrency = max(1, settings.concurrency)
+            threshold = settings.match_threshold
+            if evaluator is None:
+                evaluator = OpenRouterEvaluator(
+                    api_key=settings.openrouter_api_key or "",
+                    selected_model=settings.selected_model,
+                    log_emitter=self._log_emitter,
+                )
+
+        if evaluator is None:
+            raise RuntimeError("No evaluator configured for matching engine.")
+
         self._is_running = True
         self._stop_requested = False
         start_time = time.monotonic()
-        semaphore = asyncio.Semaphore(self._concurrency)
+        semaphore = asyncio.Semaphore(concurrency)
 
         approved_count = 0
         rejected_count = 0
@@ -95,13 +120,15 @@ class JobMatchingBatchEngine:
             async with semaphore:
                 if self._stop_requested:
                     return "CANCELLED"
-                return await self._process_single_job(job, resumes)
+                return await self._process_single_job(
+                    job, resumes, evaluator=evaluator, threshold=threshold
+                )
 
         try:
             self._emit_log(
                 "INFO",
                 f"Starting AI matching batch: {len(pending_jobs)} jobs with "
-                f"concurrency={self._concurrency}, threshold={self._threshold}%.",
+                f"concurrency={concurrency}, threshold={threshold}%.",
             )
             tasks = [asyncio.create_task(_worker(job)) for job in pending_jobs]
             results = await asyncio.gather(*tasks, return_exceptions=False)
@@ -135,6 +162,9 @@ class JobMatchingBatchEngine:
         self,
         job: dict[str, object],
         resumes: Sequence[ResumeDetail],
+        *,
+        evaluator: JobMatchEvaluator,
+        threshold: int,
     ) -> str:
         job_id = str(job["job_id"])
         role = str(job["role"])
@@ -155,7 +185,7 @@ class JobMatchingBatchEngine:
         )
 
         try:
-            result: JobMatchEvaluationResult = await self._evaluator.evaluate_job(
+            result: JobMatchEvaluationResult = await evaluator.evaluate_job(
                 target=target,
                 resumes=resumes,
             )
@@ -166,7 +196,7 @@ class JobMatchingBatchEngine:
             rounds_json = json.dumps([r.model_dump() for r in result.interview_rounds])
             topics_json = json.dumps(result.interview_prep_topics)
 
-            if result.highest_score >= self._threshold:
+            if result.highest_score >= threshold:
                 record = ApprovedJobRecord(
                     matched_slot=result.best_slot,
                     matched_name=result.best_resume_name,

@@ -8,6 +8,16 @@ from pathlib import Path
 from ..contracts import DiscoveredJobPosting
 from .database import get_connection, init_database
 
+_APPROVED_SELECT = (
+    "a.id, a.job_id, r.role, r.company, r.location, r.job_link, "
+    "r.direct_job_link, r.date_posted, r.is_remote, r.source, "
+    "a.matched_resume_slot, a.matched_resume_name, a.match_score, "
+    "a.experience_required_range, a.match_rationale, a.top_matching_skills, "
+    "a.critical_gaps, a.salary_estimate, a.interview_prep_topics, "
+    "a.interview_rounds_json, a.referral_message, a.all_scores_json, "
+    "a.is_applied, a.applied_at, a.created_at"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ApprovedJobRecord:
@@ -89,9 +99,7 @@ class JobHuntRepository:
         SELECT job_id, source, role, company, location, job_link,
                direct_job_link, date_posted, description, enrichment_status,
                enriched_at, is_remote, collected_at
-        FROM raw_job_hunt
-        ORDER BY collected_at DESC
-        LIMIT ?;
+        FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?;
         """
         with get_connection(self._db_path) as conn:
             cursor = conn.execute(query, (limit,))
@@ -107,9 +115,7 @@ class JobHuntRepository:
         """Update job record with enriched description and status."""
         query = """
         UPDATE raw_job_hunt
-        SET description = ?,
-            enrichment_status = ?,
-            enriched_at = datetime('now')
+        SET description = ?, enrichment_status = ?, enriched_at = datetime('now')
         WHERE job_id = ?;
         """
         with get_connection(self._db_path) as conn:
@@ -166,17 +172,11 @@ class JobHuntRepository:
         base_query = """
         SELECT job_id, source, role, company, location, job_link,
                direct_job_link, date_posted, is_remote, collected_at
-        FROM raw_job_hunt
-        WHERE enrichment_status = 'PENDING'
+        FROM raw_job_hunt WHERE enrichment_status = 'PENDING'
         ORDER BY collected_at DESC
         """
-        if limit is not None:
-            query = f"{base_query} LIMIT ?;"
-            params: tuple[object, ...] = (limit,)
-        else:
-            query = f"{base_query};"
-            params = ()
-
+        params: tuple[object, ...] = (limit,) if limit is not None else ()
+        query = f"{base_query} LIMIT ?;" if limit is not None else f"{base_query};"
         with get_connection(self._db_path) as conn:
             cursor = conn.execute(query, params)
             return [dict(row) for row in cursor.fetchall()]
@@ -195,13 +195,8 @@ class JobHuntRepository:
           AND length(description) >= 50
         ORDER BY collected_at DESC
         """
-        if limit is not None:
-            query = f"{base_query} LIMIT ?;"
-            params: tuple[object, ...] = (limit,)
-        else:
-            query = f"{base_query};"
-            params = ()
-
+        params: tuple[object, ...] = (limit,) if limit is not None else ()
+        query = f"{base_query} LIMIT ?;" if limit is not None else f"{base_query};"
         with get_connection(self._db_path) as conn:
             cursor = conn.execute(query, params)
             return [dict(row) for row in cursor.fetchall()]
@@ -223,10 +218,7 @@ class JobHuntRepository:
             conn.execute(
                 """
                 UPDATE raw_job_hunt
-                SET ai_status = ?,
-                    ai_score = ?,
-                    ai_remark = ?,
-                    ai_evaluated_at = ?
+                SET ai_status = ?, ai_score = ?, ai_remark = ?, ai_evaluated_at = ?
                 WHERE job_id = ?;
                 """,
                 (ai_status, score, remark, now_iso, job_id),
@@ -280,44 +272,72 @@ class JobHuntRepository:
         limit: int = 100,
         offset: int = 0,
         applied_only: bool | None = None,
+        min_score: int = 70,
+        matched_slot: int | None = None,
     ) -> list[dict[str, object]]:
         """Return joined view of approved jobs for the primary user dashboard."""
-        where_clause = ""
-        params: list[object] = []
+        where_clauses = ["a.match_score >= ?"]
+        params: list[object] = [min_score]
         if applied_only is True:
-            where_clause = "WHERE a.is_applied = 1"
+            where_clauses.append("a.is_applied = 1")
         elif applied_only is False:
-            where_clause = "WHERE a.is_applied = 0"
+            where_clauses.append("a.is_applied = 0")
+        if matched_slot is not None:
+            where_clauses.append("a.matched_resume_slot = ?")
+            params.append(matched_slot)
 
         query = f"""
-        SELECT a.id, a.job_id, r.role, r.company, r.location, r.job_link,
-               r.direct_job_link, r.date_posted, r.is_remote, r.source,
-               a.matched_resume_slot, a.matched_resume_name, a.match_score,
-               a.experience_required_range, a.match_rationale,
-               a.top_matching_skills, a.critical_gaps, a.salary_estimate,
-               a.interview_prep_topics, a.interview_rounds_json,
-               a.referral_message, a.all_scores_json, a.is_applied,
-               a.applied_at, a.created_at
-        FROM ai_approved_jobs a
+        SELECT {_APPROVED_SELECT} FROM ai_approved_jobs a
         JOIN raw_job_hunt r ON a.job_id = r.job_id
-        {where_clause}
-        ORDER BY a.match_score DESC, a.created_at DESC
-        LIMIT ? OFFSET ?;
+        WHERE {' AND '.join(where_clauses)}
+        ORDER BY a.match_score DESC, a.created_at DESC LIMIT ? OFFSET ?;
         """
         params.extend([limit, offset])
-
         with get_connection(self._db_path) as conn:
             cursor = conn.execute(query, tuple(params))
             return [dict(row) for row in cursor.fetchall()]
+
+    def count_approved_jobs(
+        self,
+        applied_only: bool | None = None,
+        min_score: int = 70,
+        matched_slot: int | None = None,
+    ) -> int:
+        """Count approved jobs matching filter criteria."""
+        where_clauses = ["match_score >= ?"]
+        params: list[object] = [min_score]
+        if applied_only is True:
+            where_clauses.append("is_applied = 1")
+        elif applied_only is False:
+            where_clauses.append("is_applied = 0")
+        if matched_slot is not None:
+            where_clauses.append("matched_resume_slot = ?")
+            params.append(matched_slot)
+
+        where_sql = " AND ".join(where_clauses)
+        query = f"SELECT COUNT(*) FROM ai_approved_jobs WHERE {where_sql};"
+        with get_connection(self._db_path) as conn:
+            cursor = conn.execute(query, tuple(params))
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0
+
+    def get_approved_job(self, job_id: str) -> dict[str, object] | None:
+        """Return full details for a single approved job."""
+        query = f"""
+        SELECT {_APPROVED_SELECT} FROM ai_approved_jobs a
+        JOIN raw_job_hunt r ON a.job_id = r.job_id
+        WHERE a.job_id = ?;
+        """
+        with get_connection(self._db_path) as conn:
+            cursor = conn.execute(query, (job_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
 
     def toggle_job_applied(self, job_id: str, is_applied: bool) -> bool:
         """Toggle applied status on an approved job."""
         applied_at = datetime.now(UTC).isoformat() if is_applied else None
         query = """
-        UPDATE ai_approved_jobs
-        SET is_applied = ?,
-            applied_at = ?
-        WHERE job_id = ?;
+        UPDATE ai_approved_jobs SET is_applied = ?, applied_at = ? WHERE job_id = ?;
         """
         with get_connection(self._db_path) as conn:
             cursor = conn.execute(query, (1 if is_applied else 0, applied_at, job_id))

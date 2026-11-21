@@ -35,6 +35,7 @@ class MatchingEngineConfig:
     concurrency: int = 5
     match_threshold: int = 70
     limit: int = 50
+    settings_manager: object | None = None
 
 
 class InterviewRound(BaseModel):

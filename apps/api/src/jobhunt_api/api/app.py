@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -10,7 +11,7 @@ from ..modules.collection.adapters.jobspy.indeed.collector import IndeedJobColle
 from ..modules.collection.adapters.jobspy.linkedin.collector import LinkedInJobCollector
 from ..modules.collection.adapters.jobspy.naukri.collector import NaukriJobCollector
 from ..modules.collection.job_source import JobSource
-from ..modules.collection.observability import LogEventBroadcaster
+from ..modules.collection.observability import LogEvent, LogEventBroadcaster
 from ..modules.collection.orchestrator import (
     MasterCollectionOrchestrator,
     OrchestratorComponents,
@@ -21,14 +22,19 @@ from ..modules.collection.planning import (
 )
 from ..modules.collection.profiles.service import SearchProfileService
 from ..modules.collection.storage import JobHuntRepository
+from ..modules.matching.contracts import MatchingEngineConfig
+from ..modules.matching.service import JobMatchingBatchEngine
+from ..modules.matching.settings import MatchingSettingsManager
 from ..modules.resumes import ResumeStorageManager
 from .routes import collection as _collection_module
 from .routes import logs as _logs_module
+from .routes import matching as _matching_module
 from .routes import orchestrator as _orchestrator_module
 from .routes import resumes as _resumes_module
 from .routes import search_profiles as _search_profiles_module
 from .routes.collection import get_collectors, get_state_store
 from .routes.logs import get_broadcaster
+from .routes.matching import get_matching_engine, get_settings_manager
 from .routes.orchestrator import get_orchestrator, get_repository
 from .routes.resumes import get_resume_manager
 from .routes.search_profiles import get_service
@@ -43,13 +49,12 @@ def _build_default_collectors() -> tuple[JobSource, ...]:
 
 
 def _register_routes(app: FastAPI) -> None:
-    # Mount orchestrator routes first to prioritize /api/collect/run
-    # over /{profile_id} in collection router.
     app.include_router(_search_profiles_module.router)
     app.include_router(_orchestrator_module.router)
     app.include_router(_resumes_module.router)
     app.include_router(_collection_module.router)
     app.include_router(_logs_module.router)
+    app.include_router(_matching_module.router)
 
     @app.get("/health")
     def health_check() -> dict[str, str]:
@@ -60,6 +65,21 @@ def _register_routes(app: FastAPI) -> None:
         return {"api": "jobhunt", "version": settings.api_version}
 
 
+def _make_getter(val: Any) -> Any:
+    return lambda: val
+
+
+def _apply_overrides(app: FastAPI, overrides: dict[Any, Any]) -> None:
+    for dep, instance in overrides.items():
+        if instance is not None:
+            app.dependency_overrides[dep] = _make_getter(instance)
+
+
+def _init_app_state(app: FastAPI, state_values: dict[str, Any]) -> None:
+    for key, value in state_values.items():
+        setattr(app.state, key, value)
+
+
 def create_app(
     service: SearchProfileService | None = None,
     collection_state_store: CollectionStateStore | None = None,
@@ -68,12 +88,11 @@ def create_app(
     repository: JobHuntRepository | None = None,
     orchestrator: MasterCollectionOrchestrator | None = None,
     resume_manager: ResumeStorageManager | None = None,
+    matching_settings_manager: MatchingSettingsManager | None = None,
+    matching_batch_engine: JobMatchingBatchEngine | None = None,
 ) -> FastAPI:
     app = FastAPI(
-        title=settings.api_title,
-        docs_url=None,
-        redoc_url=None,
-        openapi_url=None,
+        title=settings.api_title, docs_url=None, redoc_url=None, openapi_url=None
     )
 
     profile_service = service or SearchProfileService()
@@ -81,8 +100,7 @@ def create_app(
     broadcaster = log_broadcaster or LogEventBroadcaster()
     repo = repository or JobHuntRepository(Path("data/jobhunt.db"))
     resumes_mgr = resume_manager or ResumeStorageManager(
-        db_path=Path("data/jobhunt.db"),
-        storage_dir=Path("data/resumes"),
+        db_path=Path("data/jobhunt.db"), storage_dir=Path("data/resumes")
     )
     active_collectors = (
         tuple(collectors) if collectors is not None else _build_default_collectors()
@@ -96,29 +114,61 @@ def create_app(
             broadcaster=broadcaster,
         )
     )
+    settings_mgr = matching_settings_manager or MatchingSettingsManager(
+        settings_path=Path("data/matching_settings.json")
+    )
 
-    app.state.search_profile_service = profile_service
-    app.state.collection_state_store = state_store
-    app.state.log_broadcaster = broadcaster
-    app.state.repository = repo
-    app.state.collectors = active_collectors
-    app.state.orchestrator = active_orchestrator
-    app.state.resume_manager = resumes_mgr
+    def _matching_log(level: str, message: str) -> None:
+        lvl = (
+            level.upper()
+            if level.upper() in ("INFO", "WARNING", "ERROR", "DEBUG")
+            else "INFO"
+        )
+        broadcaster.publish(LogEvent(level=lvl, source="AI_MATCHER", message=message))
 
-    if service is not None:
-        app.dependency_overrides[get_service] = lambda: profile_service
-    if collection_state_store is not None:
-        app.dependency_overrides[get_state_store] = lambda: state_store
-    if collectors is not None:
-        app.dependency_overrides[get_collectors] = lambda: active_collectors
-    if log_broadcaster is not None:
-        app.dependency_overrides[get_broadcaster] = lambda: broadcaster
-    if repository is not None:
-        app.dependency_overrides[get_repository] = lambda: repo
-    if orchestrator is not None:
-        app.dependency_overrides[get_orchestrator] = lambda: active_orchestrator
-    if resume_manager is not None:
-        app.dependency_overrides[get_resume_manager] = lambda: resumes_mgr
+    engine_cfg = MatchingEngineConfig(settings_manager=settings_mgr)
+    matching_engine = matching_batch_engine or JobMatchingBatchEngine(
+        repository=repo,
+        resume_manager=resumes_mgr,
+        config=engine_cfg,
+        log_emitter=_matching_log,
+    )
+
+    _init_app_state(
+        app,
+        {
+            "search_profile_service": profile_service,
+            "collection_state_store": state_store,
+            "log_broadcaster": broadcaster,
+            "repository": repo,
+            "collectors": active_collectors,
+            "orchestrator": active_orchestrator,
+            "resume_manager": resumes_mgr,
+            "matching_settings_manager": settings_mgr,
+            "matching_batch_engine": matching_engine,
+        },
+    )
+
+    _apply_overrides(
+        app,
+        {
+            get_service: profile_service if service is not None else None,
+            get_state_store: (
+                state_store if collection_state_store is not None else None
+            ),
+            get_collectors: active_collectors if collectors is not None else None,
+            get_broadcaster: broadcaster if log_broadcaster is not None else None,
+            get_repository: repo if repository is not None else None,
+            get_orchestrator: active_orchestrator if orchestrator is not None else None,
+            get_resume_manager: resumes_mgr if resume_manager is not None else None,
+            get_settings_manager: (
+                settings_mgr if matching_settings_manager is not None else None
+            ),
+            get_matching_engine: (
+                matching_engine if matching_batch_engine is not None else None
+            ),
+        },
+    )
 
     _register_routes(app)
     return app
