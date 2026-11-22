@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -36,6 +37,8 @@ from jobhunt_api.modules.resumes import ResumeDetail, ResumeStorageManager
 
 
 class DummyEvaluator(JobMatchEvaluator):
+    """Stub evaluator returning static test evaluations."""
+
     def __init__(self, score: int = 85) -> None:
         self.score = score
 
@@ -44,33 +47,34 @@ class DummyEvaluator(JobMatchEvaluator):
         target: JobMatchTarget,
         resumes: Sequence[ResumeDetail],
     ) -> JobMatchEvaluationResult:
-        best_resume = resumes[0]
         evals = tuple(
             ResumeEvaluation(
                 slot=r.slot,
                 custom_name=r.custom_name,
-                years_of_experience=r.years_of_experience,
+                years_of_experience=5.0,
                 score=self.score,
-                reasoning=f"Matched for {r.custom_name}",
+                matching_skills=["Python", "FastAPI"],
+                gap_skills=[],
+                reasoning="Solid match for target requirements.",
             )
             for r in resumes
         )
         return JobMatchEvaluationResult(
             evaluations=evals,
-            best_slot=best_resume.slot,
-            best_resume_name=best_resume.custom_name,
+            best_slot=resumes[0].slot,
+            best_resume_name=resumes[0].custom_name,
             highest_score=self.score,
             experience_required_range="3-5 Years",
-            key_match_summary=f"Strong fit for {target.role}",
+            key_match_summary="Strong match across skills and experience.",
             top_matching_skills=["Python", "FastAPI"],
-            critical_gaps=["Kubernetes"],
-            salary_estimate="₹25L - ₹35L CTC",
+            critical_gaps=[],
+            salary_estimate="₹20L - ₹30L CTC",
             interview_prep_topics=["System Design", "Concurrency"],
             interview_rounds=[
                 InterviewRound(
                     round_number=1,
-                    round_name="Coding",
-                    focus_areas="Algorithms",
+                    round_name="Technical",
+                    focus_areas="Data structures and Python internals",
                 )
             ],
             referral_message=f"Hi, saw the open {target.role} role.",
@@ -78,7 +82,7 @@ class DummyEvaluator(JobMatchEvaluator):
 
 
 @pytest.fixture
-def test_env(tmp_path: Path):
+def test_env(tmp_path: Path) -> dict[str, Any]:
     db_path = tmp_path / "test_jobhunt.db"
     init_database(db_path)
     repo = JobHuntRepository(db_path)
@@ -128,7 +132,7 @@ def _seed_job(repo: JobHuntRepository, raw_id: str, desc: str) -> str:
     return jid
 
 
-def test_get_matching_settings(test_env) -> None:
+def test_get_matching_settings(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     resp = client.get("/api/matching/settings")
     assert resp.status_code == HTTPStatus.OK
@@ -138,26 +142,35 @@ def test_get_matching_settings(test_env) -> None:
     assert data["has_api_key"] is False
 
 
-def test_update_matching_settings(test_env) -> None:
+def test_update_matching_settings(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     resp = client.post(
         "/api/matching/settings",
         json={
             "openrouter_api_key": "sk-or-v1-abcdef1234567890abcdef1234567890",
             "selected_model": "deepseek/deepseek-chat",
-            "concurrency": 8,
+            "concurrency": 50,
             "match_threshold": 75,
         },
     )
     assert resp.status_code == HTTPStatus.OK
     data = resp.json()
-    assert data["concurrency"] == 8
+    assert data["concurrency"] == 50
     assert data["match_threshold"] == 75
     assert data["has_api_key"] is True
     assert data["masked_api_key"].startswith("sk-or-v1-")
 
 
-def test_update_settings_conflict_when_running(test_env) -> None:
+def test_update_settings_concurrency_boundaries(test_env: dict[str, Any]) -> None:
+    client: TestClient = test_env["client"]
+    r_high = client.post("/api/matching/settings", json={"concurrency": 51})
+    assert r_high.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+    r_low = client.post("/api/matching/settings", json={"concurrency": 0})
+    assert r_low.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def test_update_settings_conflict_when_running(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     engine: JobMatchingBatchEngine = test_env["engine"]
     engine._is_running = True
@@ -171,7 +184,7 @@ def test_update_settings_conflict_when_running(test_env) -> None:
         engine._is_running = False
 
 
-def test_update_settings_preserves_and_clears_key(test_env) -> None:
+def test_update_settings_preserves_and_clears_key(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     client.post(
         "/api/matching/settings",
@@ -183,7 +196,7 @@ def test_update_settings_preserves_and_clears_key(test_env) -> None:
     assert resp2.json()["has_api_key"] is False
 
 
-def test_test_connection_no_key(test_env) -> None:
+def test_test_connection_no_key(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     resp = client.post("/api/matching/test-connection", json={})
     assert resp.status_code == HTTPStatus.OK
@@ -191,7 +204,7 @@ def test_test_connection_no_key(test_env) -> None:
     assert "No OpenRouter API key" in resp.json()["message"]
 
 
-def test_test_connection_mocked(test_env) -> None:
+def test_test_connection_mocked(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     with patch(
         "jobhunt_api.modules.matching.adapters.openrouter.OpenRouterEvaluator.test_connection",
@@ -206,7 +219,7 @@ def test_test_connection_mocked(test_env) -> None:
         assert resp.json()["valid"] is True
 
 
-def test_list_models_dynamic_filtering(test_env) -> None:
+def test_list_models_dynamic_filtering(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     fake_data = [
         {
@@ -238,7 +251,7 @@ def test_list_models_dynamic_filtering(test_env) -> None:
         assert models[0]["is_free"] is True
 
 
-def test_list_models_offline_empty(test_env) -> None:
+def test_list_models_offline_empty(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     matching_mod._cached_models = (0.0, [])
     with patch("httpx.AsyncClient.get", side_effect=Exception("Network error")):
@@ -247,7 +260,7 @@ def test_list_models_offline_empty(test_env) -> None:
         assert resp.json() == []
 
 
-def test_status_guard_states(test_env) -> None:
+def test_status_guard_states(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     resume_mgr: ResumeStorageManager = test_env["resume_mgr"]
     settings_mgr: MatchingSettingsManager = test_env["settings_mgr"]
@@ -257,9 +270,7 @@ def test_status_guard_states(test_env) -> None:
     assert r1["can_run"] is False
     assert len(r1["missing_requirements"]) == 3
 
-    key_update = MatchingSettingsUpdate(
-        openrouter_api_key="sk-or-v1-validkey1234"
-    )
+    key_update = MatchingSettingsUpdate(openrouter_api_key="sk-or-v1-validkey1234")
     settings_mgr.update_settings(key_update)
     resume_mgr.save_resume(1, "Senior Backend", "# Resume\n" + "x" * 200)
 
@@ -273,7 +284,7 @@ def test_status_guard_states(test_env) -> None:
     assert r3["missing_requirements"] == []
 
 
-def test_run_batch_validations_and_execution(test_env) -> None:
+def test_run_batch_validations_and_draining(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     resume_mgr: ResumeStorageManager = test_env["resume_mgr"]
     settings_mgr: MatchingSettingsManager = test_env["settings_mgr"]
@@ -284,21 +295,21 @@ def test_run_batch_validations_and_execution(test_env) -> None:
     resume_mgr.save_resume(1, "Senior Backend", "# Resume\n" + "x" * 200)
     assert client.post("/api/matching/run").status_code == HTTPStatus.BAD_REQUEST
 
-    key_update = MatchingSettingsUpdate(
-        openrouter_api_key="sk-or-v1-validkey1234"
-    )
+    key_update = MatchingSettingsUpdate(openrouter_api_key="sk-or-v1-validkey1234")
     settings_mgr.update_settings(key_update)
     _seed_job(repo, "job:201", "B" * 60)
+    _seed_job(repo, "job:202", "C" * 60)
 
-    resp = client.post("/api/matching/run?limit=10")
+    resp = client.post("/api/matching/run")
     assert resp.status_code == HTTPStatus.OK
     data = resp.json()
     assert data["status"] == "COMPLETED"
-    assert data["total_processed"] == 1
-    assert data["approved_count"] == 1
+    assert data["total_processed"] == 2
+    assert data["approved_count"] == 2
+    assert len(repo.get_pending_ai_jobs()) == 0
 
 
-def test_run_batch_conflict_when_running(test_env) -> None:
+def test_run_batch_conflict_when_running(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     engine: JobMatchingBatchEngine = test_env["engine"]
     engine._is_running = True
@@ -309,7 +320,7 @@ def test_run_batch_conflict_when_running(test_env) -> None:
         engine._is_running = False
 
 
-def test_stop_matching_batch(test_env) -> None:
+def test_stop_matching_batch(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     resp = client.post("/api/matching/stop")
     assert resp.status_code == HTTPStatus.OK

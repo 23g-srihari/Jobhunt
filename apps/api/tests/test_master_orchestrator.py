@@ -100,6 +100,7 @@ def _build_test_orchestrator(
             broadcaster=broadcaster,
             scheduler=BoundedCollectionScheduler(clock=eval_clock),
             clock=eval_clock,
+            resume_manager=resume_mgr,
         )
     )
     return orchestrator, repo, resume_mgr
@@ -120,6 +121,8 @@ def test_start_readiness_endpoint(tmp_path: Path) -> None:
     data = res.json()
     assert data["can_start"] is False
     assert "At least 1 markdown resume is required." in data["missing_requirements"]
+    assert data["is_bootstrap_complete"] is False
+    assert data["scheduler_active"] is False
 
     # Add a resume
     resume_mgr.save_resume(1, "Test Resume", "# 8 years Software Engineer")
@@ -227,7 +230,6 @@ def test_run_now_rejects_concurrent_triggers_with_409(tmp_path: Path) -> None:
     )
     client = TestClient(app)
 
-    # Simulate in-flight run
     orchestrator._is_running = True
     try:
         res = client.post("/api/collect/run")
@@ -244,16 +246,13 @@ def test_scheduler_lifecycle_in_async_context(tmp_path: Path) -> None:
     async def _test() -> None:
         assert orchestrator.is_scheduler_active is False
 
-        # Start
         res_start = await orchestrator.start_scheduler()
         assert res_start.active is True
         assert orchestrator.is_scheduler_active is True
 
-        # Duplicate start
         res_dup = await orchestrator.start_scheduler()
         assert "already running" in res_dup.message
 
-        # Stop
         res_stop = await orchestrator.stop_scheduler()
         assert res_stop.active is False
         assert orchestrator.is_scheduler_active is False
@@ -276,11 +275,9 @@ def test_get_discovered_jobs_endpoint_retrieves_saved_jobs(tmp_path: Path) -> No
     )
     client = TestClient(app)
 
-    # Execute crawl
     run_res = client.post("/api/collect/run?ignore_blackout=true")
     assert run_res.status_code == 200
 
-    # Query jobs
     jobs_res = client.get("/api/jobs?limit=10")
     assert jobs_res.status_code == 200
     jobs = jobs_res.json()

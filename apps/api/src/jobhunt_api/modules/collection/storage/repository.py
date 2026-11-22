@@ -289,7 +289,7 @@ class JobHuntRepository:
         query = f"""
         SELECT {_APPROVED_SELECT} FROM ai_approved_jobs a
         JOIN raw_job_hunt r ON a.job_id = r.job_id
-        WHERE {' AND '.join(where_clauses)}
+        WHERE {" AND ".join(where_clauses)}
         ORDER BY a.match_score DESC, a.created_at DESC LIMIT ? OFFSET ?;
         """
         params.extend([limit, offset])

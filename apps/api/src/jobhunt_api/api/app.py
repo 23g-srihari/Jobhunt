@@ -1,4 +1,4 @@
-"""Composition root of the JobHunt API."""
+"""FastAPI composition root wiring modules, dependency overrides, and state."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -8,7 +8,9 @@ from fastapi import FastAPI
 
 from ..config import settings
 from ..modules.collection.adapters.jobspy.indeed.collector import IndeedJobCollector
-from ..modules.collection.adapters.jobspy.linkedin.collector import LinkedInJobCollector
+from ..modules.collection.adapters.jobspy.linkedin.collector import (
+    LinkedInJobCollector,
+)
 from ..modules.collection.adapters.jobspy.naukri.collector import NaukriJobCollector
 from ..modules.collection.job_source import JobSource
 from ..modules.collection.observability import LogEvent, LogEventBroadcaster
@@ -22,21 +24,34 @@ from ..modules.collection.planning import (
 )
 from ..modules.collection.profiles.service import SearchProfileService
 from ..modules.collection.storage import JobHuntRepository
-from ..modules.matching.contracts import MatchingEngineConfig
-from ..modules.matching.service import JobMatchingBatchEngine
-from ..modules.matching.settings import MatchingSettingsManager
+from ..modules.matching import (
+    JobMatchingBatchEngine,
+    MatchingEngineConfig,
+    MatchingSettingsManager,
+)
 from ..modules.resumes import ResumeStorageManager
-from .routes import collection as _collection_module
-from .routes import logs as _logs_module
-from .routes import matching as _matching_module
-from .routes import orchestrator as _orchestrator_module
-from .routes import resumes as _resumes_module
-from .routes import search_profiles as _search_profiles_module
+from .routes import (
+    collection as _collection_module,
+)
+from .routes import (
+    logs as _logs_module,
+)
+from .routes import (
+    matching as _matching_module,
+)
+from .routes import (
+    orchestrator as _orchestrator_module,
+)
+from .routes import (
+    resumes as _resumes_module,
+)
+from .routes import (
+    search_profiles as _search_profiles_module,
+)
 from .routes.collection import get_collectors, get_state_store
 from .routes.logs import get_broadcaster
 from .routes.matching import get_matching_engine, get_settings_manager
-from .routes.orchestrator import get_orchestrator, get_repository
-from .routes.resumes import get_resume_manager
+from .routes.orchestrator import get_orchestrator, get_repository, get_resume_manager
 from .routes.search_profiles import get_service
 
 
@@ -99,20 +114,25 @@ def create_app(
     state_store = collection_state_store or InMemoryCollectionStateStore()
     broadcaster = log_broadcaster or LogEventBroadcaster()
     repo = repository or JobHuntRepository(Path("data/jobhunt.db"))
+
+    def _resume_log(level: str, message: str) -> None:
+        lvl = (
+            level.upper()
+            if level.upper() in ("INFO", "WARNING", "ERROR", "DEBUG")
+            else "INFO"
+        )
+        broadcaster.publish(
+            LogEvent(level=lvl, source="RESUME_MANAGER", message=message)
+        )
+        repo.save_log(level=lvl, source="RESUME_MANAGER", message=message)
+
     resumes_mgr = resume_manager or ResumeStorageManager(
-        db_path=Path("data/jobhunt.db"), storage_dir=Path("data/resumes")
+        db_path=Path("data/jobhunt.db"),
+        storage_dir=Path("data/resumes"),
+        log_emitter=_resume_log,
     )
     active_collectors = (
         tuple(collectors) if collectors is not None else _build_default_collectors()
-    )
-    active_orchestrator = orchestrator or MasterCollectionOrchestrator(
-        OrchestratorComponents(
-            repository=repo,
-            state_store=state_store,
-            profile_service=profile_service,
-            collectors=active_collectors,
-            broadcaster=broadcaster,
-        )
     )
     settings_mgr = matching_settings_manager or MatchingSettingsManager(
         settings_path=Path("data/matching_settings.json")
@@ -125,6 +145,7 @@ def create_app(
             else "INFO"
         )
         broadcaster.publish(LogEvent(level=lvl, source="AI_MATCHER", message=message))
+        repo.save_log(level=lvl, source="AI_MATCHER", message=message)
 
     engine_cfg = MatchingEngineConfig(settings_manager=settings_mgr)
     matching_engine = matching_batch_engine or JobMatchingBatchEngine(
@@ -132,6 +153,17 @@ def create_app(
         resume_manager=resumes_mgr,
         config=engine_cfg,
         log_emitter=_matching_log,
+    )
+    active_orchestrator = orchestrator or MasterCollectionOrchestrator(
+        OrchestratorComponents(
+            repository=repo,
+            state_store=state_store,
+            profile_service=profile_service,
+            collectors=active_collectors,
+            broadcaster=broadcaster,
+            matching_engine=matching_engine,
+            resume_manager=resumes_mgr,
+        )
     )
 
     _init_app_state(

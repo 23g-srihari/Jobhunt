@@ -156,7 +156,7 @@ def test_concurrency_and_threshold_bounds_validation() -> None:
         MatchingSettingsUpdate(concurrency=0)
 
     with pytest.raises(ValidationError):
-        MatchingSettingsUpdate(concurrency=25)
+        MatchingSettingsUpdate(concurrency=51)
 
     with pytest.raises(ValidationError):
         MatchingSettingsUpdate(match_threshold=40)

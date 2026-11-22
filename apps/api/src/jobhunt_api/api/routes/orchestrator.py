@@ -11,6 +11,7 @@ from ...modules.collection.orchestrator import (
     CrawlRunOutcome,
     MasterCollectionOrchestrator,
     NoActiveBatchesError,
+    NoResumesConfiguredError,
     OrchestratorBusyError,
     SchedulerControlResponse,
 )
@@ -28,6 +29,8 @@ class StartReadinessResponse(BaseModel):
     total_resumes: int
     active_batches: int
     missing_requirements: list[str]
+    is_bootstrap_complete: bool = False
+    scheduler_active: bool = False
 
 
 def get_orchestrator(request: Request) -> MasterCollectionOrchestrator:
@@ -87,6 +90,8 @@ def get_start_readiness(
         total_resumes=resumes_count,
         active_batches=batches_count,
         missing_requirements=missing,
+        is_bootstrap_complete=orchestrator.is_bootstrap_complete,
+        scheduler_active=orchestrator.is_scheduler_active,
     )
 
 
@@ -119,7 +124,7 @@ async def run_collection_now(
             status_code=HTTPStatus.FORBIDDEN,
             detail=str(exc),
         ) from exc
-    except NoActiveBatchesError as exc:
+    except (NoActiveBatchesError, NoResumesConfiguredError) as exc:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail=str(exc),

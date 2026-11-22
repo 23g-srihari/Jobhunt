@@ -96,11 +96,7 @@ async def test_missing_api_key_raises_configuration_error() -> None:
 async def test_successful_job_evaluation() -> None:
     mock_payload = {
         "choices": [
-            {
-                "message": {
-                    "content": f"```json\n{_sample_valid_eval_json()}\n```"
-                }
-            }
+            {"message": {"content": f"```json\n{_sample_valid_eval_json()}\n```"}}
         ]
     }
 
@@ -112,9 +108,7 @@ async def test_successful_job_evaluation() -> None:
         evaluator = OpenRouterEvaluator(
             api_key="sk-or-v1-valid-test-key", client=client
         )
-        result = await evaluator.evaluate_job(
-            _sample_target(), [_sample_resume()]
-        )
+        result = await evaluator.evaluate_job(_sample_target(), [_sample_resume()])
         assert result.highest_score == 88
         assert result.best_resume_name == "Python Backend"
 
@@ -149,9 +143,7 @@ async def test_retries_exhausted_raises_model_unavailable() -> None:
 
     transport = httpx.MockTransport(_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        evaluator = OpenRouterEvaluator(
-            api_key="sk-or-v1-test-key", client=client
-        )
+        evaluator = OpenRouterEvaluator(api_key="sk-or-v1-test-key", client=client)
         with pytest.raises(
             OpenRouterModelUnavailableError, match="failed after 3 attempts"
         ):
@@ -161,9 +153,7 @@ async def test_retries_exhausted_raises_model_unavailable() -> None:
 
 def test_retry_after_header_calculation() -> None:
     evaluator = OpenRouterEvaluator(api_key="dummy")
-    response_with_header = httpx.Response(
-        429, headers={"Retry-After": "8.5"}
-    )
+    response_with_header = httpx.Response(429, headers={"Retry-After": "8.5"})
     sleep_val = evaluator._calculate_backoff_sleep(response_with_header, 1)
     assert sleep_val == 8.5
 
@@ -179,9 +169,7 @@ async def test_authentication_error_on_401_or_403() -> None:
 
     transport = httpx.MockTransport(_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        evaluator = OpenRouterEvaluator(
-            api_key="sk-or-v1-revoked-key", client=client
-        )
+        evaluator = OpenRouterEvaluator(api_key="sk-or-v1-revoked-key", client=client)
         with pytest.raises(OpenRouterAuthenticationError) as exc_info:
             await evaluator.evaluate_job(_sample_target(), [_sample_resume()])
         assert isinstance(exc_info.value, EvaluationFatalError)
@@ -190,15 +178,11 @@ async def test_authentication_error_on_401_or_403() -> None:
 @pytest.mark.anyio
 async def test_credit_exhausted_on_402() -> None:
     def _handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            402, json={"error": {"message": "Insufficient credits"}}
-        )
+        return httpx.Response(402, json={"error": {"message": "Insufficient credits"}})
 
     transport = httpx.MockTransport(_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        evaluator = OpenRouterEvaluator(
-            api_key="sk-or-v1-test-key", client=client
-        )
+        evaluator = OpenRouterEvaluator(api_key="sk-or-v1-test-key", client=client)
         with pytest.raises(OpenRouterCreditExhaustedError) as exc_info:
             await evaluator.evaluate_job(_sample_target(), [_sample_resume()])
         assert isinstance(exc_info.value, EvaluationFatalError)
@@ -213,9 +197,7 @@ async def test_daily_limit_on_429() -> None:
 
     transport = httpx.MockTransport(_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        evaluator = OpenRouterEvaluator(
-            api_key="sk-or-v1-test-key", client=client
-        )
+        evaluator = OpenRouterEvaluator(api_key="sk-or-v1-test-key", client=client)
         with pytest.raises(OpenRouterDailyLimitError) as exc_info:
             await evaluator.evaluate_job(_sample_target(), [_sample_resume()])
         assert isinstance(exc_info.value, EvaluationFatalError)

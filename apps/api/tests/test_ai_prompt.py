@@ -196,7 +196,7 @@ def test_extract_json_from_clean_json_string() -> None:
 
 
 def test_extract_json_strips_markdown_code_fences() -> None:
-    raw = "```json\n{\n  \"score\": 85\n}\n```"
+    raw = '```json\n{\n  "score": 85\n}\n```'
     assert extract_json_from_llm_response(raw) == '{\n  "score": 85\n}'
 
 
@@ -204,7 +204,7 @@ def test_extract_json_strips_chitchat_and_surrounding_prose() -> None:
     raw = (
         "Here is the evaluation result for the candidate:\n\n"
         "```json\n"
-        "{\"highest_score\": 92}\n"
+        '{"highest_score": 92}\n'
         "```\n\n"
         "I hope this helps with your recruitment decision!"
     )

@@ -13,7 +13,7 @@ DEFAULT_FALLBACK_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
 DEFAULT_CONCURRENCY = 5
 DEFAULT_MATCH_THRESHOLD = 70
 MIN_CONCURRENCY = 1
-MAX_CONCURRENCY = 20
+MAX_CONCURRENCY = 50
 MIN_MATCH_THRESHOLD = 50
 MAX_MATCH_THRESHOLD = 95
 
@@ -134,17 +134,11 @@ class MatchingSettingsManager:
                     new_key = candidate
 
             selected = current.selected_model
-            if (
-                update_payload.selected_model
-                and update_payload.selected_model.strip()
-            ):
+            if update_payload.selected_model and update_payload.selected_model.strip():
                 selected = update_payload.selected_model.strip()
 
             fallback = current.fallback_model
-            if (
-                update_payload.fallback_model
-                and update_payload.fallback_model.strip()
-            ):
+            if update_payload.fallback_model and update_payload.fallback_model.strip():
                 fallback = update_payload.fallback_model.strip()
 
             concurrency = (
@@ -191,12 +185,8 @@ class MatchingSettingsManager:
             raw_key = str(data.get("openrouter_api_key", "")).strip() or env_key.strip()
             return MatchingSettings(
                 openrouter_api_key=raw_key,
-                selected_model=str(
-                    data.get("selected_model", DEFAULT_SELECTED_MODEL)
-                ),
-                fallback_model=str(
-                    data.get("fallback_model", DEFAULT_FALLBACK_MODEL)
-                ),
+                selected_model=str(data.get("selected_model", DEFAULT_SELECTED_MODEL)),
+                fallback_model=str(data.get("fallback_model", DEFAULT_FALLBACK_MODEL)),
                 concurrency=int(data.get("concurrency", DEFAULT_CONCURRENCY)),
                 match_threshold=int(
                     data.get("match_threshold", DEFAULT_MATCH_THRESHOLD)

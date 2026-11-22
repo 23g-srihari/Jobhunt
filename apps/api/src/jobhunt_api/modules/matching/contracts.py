@@ -1,4 +1,4 @@
-"""Contracts and domain models for AI job-to-resume matching."""
+"""Contracts, payload schemas, and evaluation data models for AI matching."""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -7,25 +7,28 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ExperienceVerdict(StrEnum):
-    """Categorical verdict for candidate experience vs job requirement."""
+    """Verdict of candidate YoE compared to stated job requirements."""
 
-    EXCEEDS = "EXCEEDS"
     MEETS = "MEETS"
     UNDER = "UNDER"
+    EXCEEDS = "EXCEEDS"
     UNSPECIFIED = "UNSPECIFIED"
 
 
-@dataclass(frozen=True, slots=True)
-class JobMatchTarget:
-    """Encapsulates job posting attributes required for AI evaluation."""
+class JobMatchTarget(BaseModel):
+    """Unified job posting representation ready for candidate matching."""
 
-    job_id: str
-    role: str
-    company: str
-    location: str
-    description: str
-    is_remote: bool = False
-    date_posted: str | None = None
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str = Field(min_length=1, description="Unique job identifier")
+    role: str = Field(min_length=1, description="Target job title")
+    company: str = Field(default="", description="Hiring company or organization")
+    location: str = Field(default="", description="Geographical location or Remote")
+    description: str = Field(default="", description="Full enriched job description")
+    is_remote: bool = Field(default=False, description="Whether job is remote-friendly")
+    date_posted: str | None = Field(
+        default=None, description="ISO-formatted posted date"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +37,6 @@ class MatchingEngineConfig:
 
     concurrency: int = 5
     match_threshold: int = 70
-    limit: int = 50
     settings_manager: object | None = None
 
 
@@ -56,7 +58,7 @@ class ResumeEvaluation(BaseModel):
     slot: int = Field(ge=1, le=4, description="Resume slot number (1-4)")
     custom_name: str = Field(min_length=1, description="Custom name of the resume")
     years_of_experience: float = Field(
-        ge=0.0, le=50.0, description="Resume profile experience"
+        default=0.0, ge=0.0, le=50.0, description="Resume profile experience"
     )
     score: int = Field(ge=0, le=100, description="Match score percentage (0-100)")
     experience_verdict: ExperienceVerdict = Field(
@@ -119,10 +121,12 @@ class JobMatchEvaluationResult(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class MatchBatchReport:
-    """Outcome report for an AI matching sweep."""
+    """Outcome summary of a matching batch execution run."""
 
     total_processed: int
     approved_count: int
     rejected_count: int
-    failed_count: int
     duration_seconds: float
+    failed_count: int = 0
+    circuit_broken: bool = False
+    error_message: str | None = None

@@ -12,6 +12,7 @@ from ..planning import (
     CollectionPlanner,
     PlannedCollectionService,
 )
+from ..planning.models import CollectionMode
 from ..runners import EnrichmentRunReport, JobDescriptionEnricher
 from ..scheduler import (
     BoundedCollectionScheduler,
@@ -23,6 +24,7 @@ from .models import (
     BlackoutBlockedError,
     CrawlRunOutcome,
     NoActiveBatchesError,
+    NoResumesConfiguredError,
     OrchestratorBusyError,
     OrchestratorComponents,
     OrchestratorRunStatus,
@@ -57,6 +59,8 @@ class MasterCollectionOrchestrator:
         self._scheduler = components.scheduler or BoundedCollectionScheduler(
             clock=self._clock
         )
+        self._matching_engine = components.matching_engine
+        self._resume_manager = components.resume_manager
         if components.enricher is not None:
             self._enricher = components.enricher
         else:
@@ -82,6 +86,19 @@ class MasterCollectionOrchestrator:
         return self._scheduler_task is not None and not self._scheduler_task.done()
 
     @property
+    def is_bootstrap_complete(self) -> bool:
+        """Return True if all active search batches have completed bootstrap."""
+        active_responses = list(self._profile_service.list_profiles(active_only=True))
+        if not active_responses:
+            return False
+        profiles = tuple(_to_profile(resp) for resp in active_responses)
+        planner = CollectionPlanner(self._state_store, clock=self._clock)
+        plan = planner.plan(profiles)
+        if not plan.units:
+            return False
+        return not any(u.mode == CollectionMode.BOOTSTRAP for u in plan.units)
+
+    @property
     def enricher(self) -> JobDescriptionEnricher:
         """Return the description enricher instance."""
         return self._enricher
@@ -96,6 +113,20 @@ class MasterCollectionOrchestrator:
         return await loop.run_in_executor(
             None, lambda: self._enricher.enrich_pending_jobs(limit=limit)
         )
+
+    async def run_matching(self) -> None:
+        """Evaluate enriched jobs against resumes using AI matching engine."""
+        if self._matching_engine is None:
+            return
+        if getattr(self._matching_engine, "is_running", False):
+            self._emit("INFO", "ORCHESTRATOR", "AI matching sweep already running.")
+            return
+        try:
+            run_batch_fn = getattr(self._matching_engine, "run_batch", None)
+            if callable(run_batch_fn):
+                await run_batch_fn()
+        except Exception as exc:
+            self._emit("ERROR", "ORCHESTRATOR", f"Automated AI matching error: {exc}")
 
     async def run_collection(
         self,
@@ -140,6 +171,14 @@ class MasterCollectionOrchestrator:
                 "Crawl blocked by overnight blackout window (23:30 - 09:00)."
             )
 
+        if self._resume_manager is not None:
+            has_resumes_fn = getattr(self._resume_manager, "has_any_resumes", None)
+            if callable(has_resumes_fn) and not has_resumes_fn():
+                raise NoResumesConfiguredError(
+                    "Cannot start collection: upload at least 1 "
+                    "valid markdown resume first."
+                )
+
         active_responses = list(self._profile_service.list_profiles(active_only=True))
         if not active_responses:
             raise NoActiveBatchesError(
@@ -160,6 +199,7 @@ class MasterCollectionOrchestrator:
         planner = CollectionPlanner(self._state_store, clock=self._clock)
         planner.synchronize_retirements(profiles)
         plan = planner.plan(profiles)
+        was_bootstrap = any(u.mode == CollectionMode.BOOTSTRAP for u in plan.units)
 
         service = PlannedCollectionService(
             collectors=self._collectors,
@@ -175,6 +215,14 @@ class MasterCollectionOrchestrator:
             f"{saved_count} unique saved, {result.duplicate_count} duplicates skipped."
         )
         self._emit("INFO", "ORCHESTRATOR", message)
+
+        if was_bootstrap and self.is_bootstrap_complete:
+            self._emit(
+                "INFO",
+                "ORCHESTRATOR",
+                "Bootstrap crawl completed successfully. "
+                "Autonomous incremental daily schedule is ready to start.",
+            )
 
         return CrawlRunOutcome(
             status=OrchestratorRunStatus.COMPLETED,
@@ -248,6 +296,7 @@ class MasterCollectionOrchestrator:
                         await self.run_collection()
                         self._scheduler.mark_completed(slot_id)
                         await self.run_enrichment()
+                        await self.run_matching()
                     except Exception as exc:
                         self._emit("ERROR", "SCHEDULER", f"Slot run failed: {exc}")
                         self._scheduler.mark_failed()

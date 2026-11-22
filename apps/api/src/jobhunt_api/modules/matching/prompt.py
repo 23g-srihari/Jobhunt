@@ -4,6 +4,7 @@ import html
 import json
 import re
 from collections.abc import Sequence
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -100,6 +101,38 @@ missing tools in `critical_gaps`.
 - Output ONLY a single valid JSON object strictly matching the provided \
 schema. No introductory text, no conversational wrap, no markdown fences."""
 
+_OUTPUT_SCHEMA_TEMPLATE = """{
+  "evaluations": [
+    {
+      "slot": 1,
+      "custom_name": "Resume Custom Name",
+      "years_of_experience": 1.0,
+      "score": 85,
+      "experience_verdict": "MEETS",
+      "matching_skills": ["Python", "FastAPI"],
+      "gap_skills": ["Docker"],
+      "reasoning": "Detailed justification for this candidate's score."
+    }
+  ],
+  "best_slot": 1,
+  "best_resume_name": "Resume Custom Name",
+  "highest_score": 85,
+  "experience_required_range": "1 - 3 Years",
+  "key_match_summary": "Concise 1-sentence executive summary.",
+  "top_matching_skills": ["Python", "FastAPI"],
+  "critical_gaps": ["Docker"],
+  "salary_estimate": "₹ 15 - 22 LPA",
+  "interview_prep_topics": ["FastAPI internals", "PostgreSQL indexing"],
+  "interview_rounds": [
+    {
+      "round_number": 1,
+      "round_name": "Technical Screen",
+      "focus_areas": "Python core concepts and REST APIs"
+    }
+  ],
+  "referral_message": "Hi, I noticed the Python opening..."
+}"""
+
 
 def sanitize_text(text: str) -> str:
     """Strip raw HTML tags, unescape HTML entities, and normalize whitespace."""
@@ -135,7 +168,6 @@ def build_matching_user_prompt(
         )
 
     resumes_text = "\n".join(resume_sections)
-    schema_json = json.dumps(JobMatchEvaluationResult.model_json_schema(), indent=2)
 
     sanitized_desc = sanitize_text(target.description) or "No description provided."
     company = target.company.strip() if target.company else ""
@@ -150,8 +182,11 @@ def build_matching_user_prompt(
         f"### CANDIDATE RESUMES TO EVALUATE ({len(sorted_resumes)} active profiles)\n"
         f"{resumes_text}\n"
         f"### MANDATORY JSON OUTPUT SCHEMA\n"
-        f"Respond ONLY with a single JSON object adhering strictly to this schema:\n"
-        f"{schema_json}\n\n"
+        f"Respond ONLY with a single JSON object matching this structure with "
+        f"concrete evaluation data.\n"
+        f"CRITICAL: Do NOT output schemas, type definitions, or '$defs'. Output "
+        f"concrete evaluated values matching this format:\n"
+        f"{_OUTPUT_SCHEMA_TEMPLATE}\n\n"
         f"### TARGET JOB POSTING TO EVALUATE\n"
         f"- Role: {target.role}\n"
         f"- Company: {company_label}\n"
@@ -182,6 +217,33 @@ def extract_json_from_llm_response(raw_text: str) -> str:
     return text[first_brace : last_brace + 1]
 
 
+def _normalize_evaluation_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Coerce minor LLM field quirks (lists vs strings, key aliases) gracefully."""
+    if "evaluations" not in data:
+        for key in ("result", "evaluation", "data", "output"):
+            nested = data.get(key)
+            if isinstance(nested, dict) and "evaluations" in nested:
+                data = nested
+                break
+
+    evals = data.get("evaluations")
+    if isinstance(evals, list):
+        for e in evals:
+            if isinstance(e, dict) and "years_of_experience" not in e:
+                e["years_of_experience"] = 0.0
+
+    rounds = data.get("interview_rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict):
+                if "round_name" not in r and "title" in r:
+                    r["round_name"] = str(r["title"])
+                if isinstance(r.get("focus_areas"), list):
+                    r["focus_areas"] = ", ".join(str(x) for x in r["focus_areas"])
+
+    return data
+
+
 def parse_llm_matching_response(raw_text: str) -> JobMatchEvaluationResult:
     """Parse, extract JSON, and validate LLM output into JobMatchEvaluationResult."""
     clean_json_str = extract_json_from_llm_response(raw_text)
@@ -189,6 +251,9 @@ def parse_llm_matching_response(raw_text: str) -> JobMatchEvaluationResult:
         data = json.loads(clean_json_str)
     except json.JSONDecodeError as exc:
         raise ValueError(f"Malformed JSON in LLM response: {exc}") from exc
+
+    if isinstance(data, dict):
+        data = _normalize_evaluation_data(data)
 
     try:
         return JobMatchEvaluationResult.model_validate(data)

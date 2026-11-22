@@ -7,6 +7,7 @@ from enum import StrEnum
 
 from pydantic import Field
 
+from ..contracts import DiscoveredJobPosting
 from ..contracts.base import CollectionContract
 from ..job_source import JobSource
 from ..observability import LogEventBroadcaster
@@ -27,6 +28,10 @@ class BlackoutBlockedError(Exception):
 
 class NoActiveBatchesError(Exception):
     """Raised when a sweep is attempted without any active search batches."""
+
+
+class NoResumesConfiguredError(Exception):
+    """Raised when a sweep is attempted without any configured resumes."""
 
 
 class OrchestratorRunStatus(StrEnum):
@@ -51,6 +56,8 @@ class OrchestratorComponents:
     broadcaster: LogEventBroadcaster
     scheduler: BoundedCollectionScheduler | None = None
     enricher: JobDescriptionEnricher | None = None
+    matching_engine: object | None = None
+    resume_manager: object | None = None
     clock: Callable[[], datetime] | None = None
 
 
@@ -66,6 +73,7 @@ class CrawlRunOutcome(CollectionContract):
     purged_old_records: int = Field(default=0, ge=0)
     duration_seconds: float = Field(default=0.0, ge=0.0)
     message: str = Field(default="")
+    jobs: list[DiscoveredJobPosting] = Field(default_factory=list)
 
 
 class SchedulerControlResponse(CollectionContract):

@@ -11,9 +11,7 @@ class MatchingBatchResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    status: str = Field(
-        description="Run outcome status, e.g. COMPLETED or STOPPED"
-    )
+    status: str = Field(description="Run outcome status, e.g. COMPLETED or STOPPED")
     total_processed: int = Field(ge=0, description="Total jobs evaluated")
     approved_count: int = Field(ge=0, description="Jobs scoring >= threshold")
     rejected_count: int = Field(ge=0, description="Jobs scoring < threshold")
@@ -31,15 +29,11 @@ class MatchingStatusResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    is_running: bool = Field(
-        description="Whether a matching batch is actively running"
-    )
+    is_running: bool = Field(description="Whether a matching batch is actively running")
     pending_jobs_count: int = Field(
         ge=0, description="Enriched jobs pending evaluation"
     )
-    can_run: bool = Field(
-        description="Whether all prerequisites are satisfied to run"
-    )
+    can_run: bool = Field(description="Whether all prerequisites are satisfied to run")
     missing_requirements: list[str] = Field(
         default_factory=list,
         description="List of blocking prerequisites (empty if ready)",
@@ -62,9 +56,7 @@ class ConnectionTestResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    status: str = Field(
-        description="'ok' if connection succeeded, 'error' otherwise"
-    )
+    status: str = Field(description="'ok' if connection succeeded, 'error' otherwise")
     valid: bool = Field(description="Whether the tested key is authorized")
     message: str = Field(description="Human-readable validation message")
 
@@ -162,9 +154,7 @@ class ApprovedJobsListResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    total_count: int = Field(
-        ge=0, description="Total matching approved jobs count"
-    )
+    total_count: int = Field(ge=0, description="Total matching approved jobs count")
     jobs: list[ApprovedJobSummary] = Field(description="List of approved jobs")
 
 

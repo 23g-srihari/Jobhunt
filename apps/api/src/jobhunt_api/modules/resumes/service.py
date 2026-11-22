@@ -1,5 +1,6 @@
 """Local markdown resume storage repository and filesystem synchronizer."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,10 +11,16 @@ from .contracts import ResumeDetail, ResumeListResponse, ResumeSummary
 class ResumeStorageManager:
     """Manages local markdown resumes on disk and in SQLite."""
 
-    def __init__(self, db_path: Path, storage_dir: Path) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        storage_dir: Path,
+        log_emitter: Callable[[str, str], None] | None = None,
+    ) -> None:
         self._db_path = db_path
         self._storage_dir = storage_dir
         self._storage_dir.mkdir(parents=True, exist_ok=True)
+        self._log_emitter = log_emitter
 
     @property
     def storage_dir(self) -> Path:
@@ -148,6 +155,13 @@ class ResumeStorageManager:
             )
             conn.commit()
 
+        if self._log_emitter is not None:
+            self._log_emitter(
+                "INFO",
+                f"Saved resume slot {slot}: '{clean_name}' "
+                f"({valid_yoe} yrs, {len(clean_md)} chars)",
+            )
+
         return ResumeDetail(
             slot=slot,
             custom_name=clean_name,
@@ -172,6 +186,9 @@ class ResumeStorageManager:
 
         if target_file.exists():
             target_file.unlink(missing_ok=True)
+
+        if rowcount > 0 and self._log_emitter is not None:
+            self._log_emitter("INFO", f"Deleted resume from slot {slot}.")
 
         return rowcount > 0
 

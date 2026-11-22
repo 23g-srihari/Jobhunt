@@ -45,7 +45,6 @@ class JobMatchingBatchEngine:
         )
         self._concurrency = max(1, cfg.concurrency)
         self._threshold = cfg.match_threshold
-        self._limit = max(1, cfg.limit)
         self._log_emitter = log_emitter
         self._stop_requested = False
         self._is_running = False
@@ -77,8 +76,7 @@ class JobMatchingBatchEngine:
                 duration_seconds=0.0,
             )
 
-        fetch_limit = limit or self._limit
-        pending_jobs = self._repo.get_pending_ai_jobs(limit=fetch_limit)
+        pending_jobs = self._repo.get_pending_ai_jobs(limit=limit)
         if not pending_jobs:
             return MatchBatchReport(
                 total_processed=0,

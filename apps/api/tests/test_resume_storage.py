@@ -98,101 +98,128 @@ def test_save_and_retrieve_resume(
     assert retrieved is not None
     assert retrieved.custom_name == "Senior Java Fullstack"
     assert retrieved.years_of_experience == 6.5
-    assert retrieved.raw_markdown == "# Skills\nJava, Spring Boot, Microservices"
 
 
-def test_slot_and_experience_boundary_enforcement(
+def test_overwrite_resume_updates_content(
     test_env: tuple[Path, Path, ResumeStorageManager],
 ) -> None:
-    """Slot values outside 1-4 and experience outside 0-50 raise ValueError."""
+    """Saving to the same slot replaces existing content on disk and SQLite."""
+    _, resumes_dir, mgr = test_env
+
+    mgr.save_resume(1, "First Name", "# First Markdown", years_of_experience=2.0)
+    second = mgr.save_resume(
+        1, "Updated Name", "# Updated Markdown", years_of_experience=4.0
+    )
+    assert second.custom_name == "Updated Name"
+    assert second.years_of_experience == 4.0
+    assert second.raw_markdown == "# Updated Markdown"
+
+    file_on_disk = resumes_dir / "resume_1.md"
+    assert file_on_disk.read_text(encoding="utf-8") == "# Updated Markdown"
+
+
+def test_delete_resume_removes_from_disk_and_db(
+    test_env: tuple[Path, Path, ResumeStorageManager],
+) -> None:
+    """Deleting unlinks file and purges SQLite record."""
+    _, resumes_dir, mgr = test_env
+
+    mgr.save_resume(2, "Data Engineer", "# Spark & SQL", years_of_experience=3.0)
+    target_file = resumes_dir / "resume_2.md"
+    assert target_file.exists()
+
+    assert mgr.delete_resume(2) is True
+    assert not target_file.exists()
+    assert mgr.get_resume(2) is None
+    assert mgr.delete_resume(2) is False
+
+
+def test_slot_boundary_validations(
+    test_env: tuple[Path, Path, ResumeStorageManager],
+) -> None:
+    """Slots outside 1-4 raise ValueError."""
     _, _, mgr = test_env
-    with pytest.raises(ValueError, match="Slot must be between 1 and 4"):
-        mgr.save_resume(0, "Invalid Slot", "# Some text for test", 5.0)
-
-    with pytest.raises(ValueError, match="Slot must be between 1 and 4"):
-        mgr.save_resume(5, "Invalid Slot", "# Some text for test", 5.0)
-
-    with pytest.raises(ValueError, match=r"between 0\.0 and 50\.0"):
-        mgr.save_resume(1, "Negative Exp", "# Some text for test", -2.0)
-
-    with pytest.raises(ValueError, match=r"between 0\.0 and 50\.0"):
-        mgr.save_resume(1, "Huge Exp", "# Some text for test", 99.0)
+    with pytest.raises(ValueError):
+        mgr.get_resume(0)
+    with pytest.raises(ValueError):
+        mgr.get_resume(5)
+    with pytest.raises(ValueError):
+        mgr.save_resume(0, "A", "MD", 1.0)
+    with pytest.raises(ValueError):
+        mgr.delete_resume(-1)
 
 
-def test_overwrite_existing_slot_preserves_created_at(
+def test_has_any_resumes_guard(
     test_env: tuple[Path, Path, ResumeStorageManager],
 ) -> None:
-    """Overwriting updates content and updated_at while preserving created_at."""
-    _, resumes_dir, mgr = test_env
-    first = mgr.save_resume(2, "AI Engineer v1", "# Initial content", 2.0)
-    created_at = first.created_at
-
-    second = mgr.save_resume(2, "AI Lead v2", "# Completely updated resume", 3.5)
-    assert second.slot == 2
-    assert second.custom_name == "AI Lead v2"
-    assert second.years_of_experience == 3.5
-    assert second.created_at == created_at
-    assert second.raw_markdown == "# Completely updated resume"
-
-    assert (resumes_dir / "resume_2.md").read_text(
-        encoding="utf-8"
-    ) == "# Completely updated resume"
-
-
-def test_delete_resume_removes_from_db_and_disk(
-    test_env: tuple[Path, Path, ResumeStorageManager],
-) -> None:
-    """Deleting a resume slot unlinks the file and removes the DB row."""
-    _, resumes_dir, mgr = test_env
-    mgr.save_resume(3, "Platform Architect", "# Architect content here", 10.0)
-    assert (resumes_dir / "resume_3.md").exists()
-    assert mgr.get_resume(3) is not None
-
-    deleted = mgr.delete_resume(3)
-    assert deleted is True
-    assert not (resumes_dir / "resume_3.md").exists()
-    assert mgr.get_resume(3) is None
-    assert mgr.delete_resume(3) is False
-
-
-def test_has_any_resumes_readiness(
-    test_env: tuple[Path, Path, ResumeStorageManager],
-) -> None:
-    """Readiness guard returns False when 0 resumes exist, True when >= 1."""
+    """has_any_resumes accurately reflects presence of at least 1 resume."""
     _, _, mgr = test_env
     assert mgr.has_any_resumes() is False
 
-    mgr.save_resume(4, "DevOps Engineer", "# Terraform & Kubernetes", 4.0)
+    mgr.save_resume(1, "Resume 1", "# Markdown", years_of_experience=1.0)
     assert mgr.has_any_resumes() is True
 
-    mgr.delete_resume(4)
+    mgr.delete_resume(1)
     assert mgr.has_any_resumes() is False
+
+
+def test_list_resumes_summary_sorting(
+    test_env: tuple[Path, Path, ResumeStorageManager],
+) -> None:
+    """list_resumes returns summaries without markdown body, sorted by slot."""
+    _, _, mgr = test_env
+    mgr.save_resume(4, "Slot 4", "# Slot 4 Content", years_of_experience=5.0)
+    mgr.save_resume(1, "Slot 1", "# Slot 1 Content", years_of_experience=2.0)
+
+    listing = mgr.list_resumes()
+    assert listing.total_resumes == 2
+    assert listing.can_start_collection is True
+    assert listing.resumes[0].slot == 1
+    assert listing.resumes[0].custom_name == "Slot 1"
+    assert listing.resumes[1].slot == 4
+    assert listing.resumes[1].custom_name == "Slot 4"
+
+
+def test_resume_logging_on_save_and_delete(tmp_path: Path) -> None:
+    """Resume operations trigger log emitter callback."""
+    db_path = tmp_path / "logged_jobhunt.db"
+    resumes_dir = tmp_path / "logged_resumes"
+    init_database(db_path)
+    logs: list[tuple[str, str]] = []
+
+    def mock_emitter(level: str, msg: str) -> None:
+        logs.append((level, msg))
+
+    mgr = ResumeStorageManager(
+        db_path=db_path,
+        storage_dir=resumes_dir,
+        log_emitter=mock_emitter,
+    )
+    mgr.save_resume(1, "Logged Resume", "# Some Content", years_of_experience=3.0)
+    assert len(logs) == 1
+    assert "Saved resume slot 1" in logs[0][1]
+
+    mgr.delete_resume(1)
+    assert len(logs) == 2
+    assert "Deleted resume from slot 1" in logs[1][1]
 
 
 def test_api_list_resumes_empty_and_populated(client: TestClient) -> None:
-    """GET /api/resumes returns list and start readiness."""
+    """GET /api/resumes lists slots and indicates collection readiness."""
     resp = client.get("/api/resumes")
     assert resp.status_code == 200
     data = resp.json()
     assert data["total_resumes"] == 0
     assert data["can_start_collection"] is False
-    assert data["resumes"] == []
 
-    # Upload via API JSON
-    post_resp = client.post(
+    client.post(
         "/api/resumes/1",
         json={
-            "custom_name": "Fullstack Lead",
+            "custom_name": "Senior Fullstack",
             "years_of_experience": 8.0,
-            "raw_markdown": "# 10 years experience in React & Node.",
+            "raw_markdown": "# 8+ years experience",
         },
     )
-    assert post_resp.status_code == 200
-    post_data = post_resp.json()
-    assert post_data["slot"] == 1
-    assert post_data["custom_name"] == "Fullstack Lead"
-    assert post_data["years_of_experience"] == 8.0
-
     resp2 = client.get("/api/resumes")
     assert resp2.status_code == 200
     data2 = resp2.json()

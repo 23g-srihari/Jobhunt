@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,7 +29,7 @@ from jobhunt_api.modules.resumes import ResumeStorageManager
 
 
 @pytest.fixture
-def test_env(tmp_path: Path):
+def test_env(tmp_path: Path) -> dict[str, Any]:
     db_path = tmp_path / "test_jobhunt.db"
     init_database(db_path)
     repo = JobHuntRepository(db_path)
@@ -72,7 +73,7 @@ def _seed_job(repo: JobHuntRepository, raw_id: str) -> str:
     return jid
 
 
-def test_approved_jobs_empty(test_env) -> None:
+def test_approved_jobs_empty(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     resp = client.get("/api/matching/approved-jobs")
     assert resp.status_code == HTTPStatus.OK
@@ -81,7 +82,7 @@ def test_approved_jobs_empty(test_env) -> None:
     assert data["jobs"] == []
 
 
-def test_approved_jobs_listing_and_filtering(test_env) -> None:
+def test_approved_jobs_listing_and_filtering(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     repo: JobHuntRepository = test_env["repo"]
 
@@ -116,14 +117,12 @@ def test_approved_jobs_listing_and_filtering(test_env) -> None:
     assert r4.json()["total_count"] == 0
 
 
-def test_approved_job_detail_success(test_env) -> None:
+def test_approved_job_detail_success(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     repo: JobHuntRepository = test_env["repo"]
 
     jid = _seed_job(repo, "401")
-    round_json = (
-        '[{"round_number": 1, "round_name": "Coding", "focus_areas": "Trees"}]'
-    )
+    round_json = '[{"round_number": 1, "round_name": "Coding", "focus_areas": "Trees"}]'
     record = ApprovedJobRecord(
         matched_slot=1,
         matched_name="Senior Backend",
@@ -151,13 +150,15 @@ def test_approved_job_detail_success(test_env) -> None:
     assert data["interview_rounds"][0]["round_name"] == "Coding"
 
 
-def test_approved_job_detail_not_found(test_env) -> None:
+def test_approved_job_detail_not_found(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     resp = client.get("/api/matching/approved-jobs/linkedin:nonexistent123")
     assert resp.status_code == HTTPStatus.NOT_FOUND
 
 
-def test_approved_job_detail_corrupted_json_resilience(test_env) -> None:
+def test_approved_job_detail_corrupted_json_resilience(
+    test_env: dict[str, Any],
+) -> None:
     client: TestClient = test_env["client"]
     repo: JobHuntRepository = test_env["repo"]
 
@@ -182,7 +183,7 @@ def test_approved_job_detail_corrupted_json_resilience(test_env) -> None:
     assert data["interview_rounds"] == []
 
 
-def test_toggle_job_applied_status(test_env) -> None:
+def test_toggle_job_applied_status(test_env: dict[str, Any]) -> None:
     client: TestClient = test_env["client"]
     repo: JobHuntRepository = test_env["repo"]
 

@@ -1,7 +1,9 @@
 """API endpoints for AI Job Matching, OpenRouter settings, and approved jobs."""
 
+import contextlib
 import json
 import time
+from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Annotated, Any, cast
 
@@ -34,54 +36,80 @@ from ..schemas.matching import (
 router = APIRouter(prefix="/api/matching", tags=["matching"])
 
 _cached_models: tuple[float, list[OpenRouterModelInfo]] = (0.0, [])
-_parse_openrouter_models = parse_openrouter_models
-
-
-def _opt_str(val: object | None) -> str | None:
-    return str(val) if val else None
+_MODELS_CACHE_TTL = 3600.0
 
 
 def get_settings_manager(request: Request) -> MatchingSettingsManager:
-    return cast(
-        MatchingSettingsManager, request.app.state.matching_settings_manager
-    )
+    manager: MatchingSettingsManager = request.app.state.matching_settings_manager
+    return manager
 
 
 def get_matching_engine(request: Request) -> JobMatchingBatchEngine:
-    return cast(JobMatchingBatchEngine, request.app.state.matching_batch_engine)
-
-
-def get_repository(request: Request) -> JobHuntRepository:
-    return cast(JobHuntRepository, request.app.state.repository)
+    engine: JobMatchingBatchEngine = request.app.state.matching_batch_engine
+    return engine
 
 
 def get_resume_manager(request: Request) -> ResumeStorageManager:
-    return cast(ResumeStorageManager, request.app.state.resume_manager)
+    manager: ResumeStorageManager = request.app.state.resume_manager
+    return manager
+
+
+def get_repository(request: Request) -> JobHuntRepository:
+    repo: JobHuntRepository = request.app.state.repository
+    return repo
 
 
 SettingsDep = Annotated[MatchingSettingsManager, Depends(get_settings_manager)]
 EngineDep = Annotated[JobMatchingBatchEngine, Depends(get_matching_engine)]
-RepoDep = Annotated[JobHuntRepository, Depends(get_repository)]
 ResumeDep = Annotated[ResumeStorageManager, Depends(get_resume_manager)]
+RepoDep = Annotated[JobHuntRepository, Depends(get_repository)]
+
+
+def _parse_json_list(val: object) -> list[Any]:
+    if val:
+        with contextlib.suppress(Exception):
+            res = json.loads(str(val))
+            if isinstance(res, list):
+                return res
+    return []
 
 
 @router.get("/settings", response_model=MatchingSettingsPublic)
 def get_matching_settings(manager: SettingsDep) -> MatchingSettingsPublic:
-    return manager.get_public_settings()
+    settings = manager.get_settings()
+    masked = ""
+    if settings.openrouter_api_key:
+        key = settings.openrouter_api_key
+        masked = f"{key[:9]}••••••••••••{key[-4:]}" if len(key) >= 13 else "••••••••"
+    return MatchingSettingsPublic(
+        masked_api_key=masked,
+        has_api_key=bool(settings.openrouter_api_key),
+        selected_model=settings.selected_model,
+        fallback_model=settings.fallback_model,
+        concurrency=settings.concurrency,
+        match_threshold=settings.match_threshold,
+        updated_at=settings.updated_at,
+    )
 
 
 @router.post("/settings", response_model=MatchingSettingsPublic)
 def update_matching_settings(
-    payload: MatchingSettingsUpdate,
+    update: MatchingSettingsUpdate,
     manager: SettingsDep,
     engine: EngineDep,
 ) -> MatchingSettingsPublic:
     if engine.is_running:
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
-            detail="Cannot modify matching settings while batch is actively running.",
+            detail="Cannot update settings while an AI matching sweep is in progress.",
         )
-    return manager.update_settings(payload)
+    try:
+        manager.update_settings(update)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return get_matching_settings(manager)
 
 
 @router.post("/test-connection", response_model=ConnectionTestResponse)
@@ -89,47 +117,40 @@ async def test_openrouter_connection(
     payload: ConnectionTestRequest,
     manager: SettingsDep,
 ) -> ConnectionTestResponse:
-    target_key = (
-        payload.api_key.strip()
-        if (payload.api_key and payload.api_key.strip())
-        else manager.get_settings().openrouter_api_key
-    )
-    if not target_key:
+    key_to_test = payload.api_key or manager.get_settings().openrouter_api_key
+    if not key_to_test:
         return ConnectionTestResponse(
-            status="error",
+            status="ERROR",
             valid=False,
-            message="No OpenRouter API key provided or configured.",
+            message="No OpenRouter API key provided or currently saved.",
         )
-    evaluator = OpenRouterEvaluator(api_key=target_key)
-    try:
-        is_valid, msg = await evaluator.test_connection()
-    finally:
-        await evaluator.close()
-    return ConnectionTestResponse(
-        status="ok" if is_valid else "error",
-        valid=is_valid,
-        message=msg,
-    )
+    evaluator = OpenRouterEvaluator(api_key=key_to_test)
+    valid, message = await evaluator.test_connection()
+    status_str = "SUCCESS" if valid else "ERROR"
+    return ConnectionTestResponse(status=status_str, valid=valid, message=message)
 
 
 @router.get("/models", response_model=list[OpenRouterModelInfo])
 async def list_openrouter_models(
-    refresh: bool = Query(False, description="Force fresh fetch"),
+    refresh: bool = False,
 ) -> list[OpenRouterModelInfo]:
     global _cached_models
     now = time.monotonic()
-    if not refresh and _cached_models[1] and (now - _cached_models[0] < 3600.0):
+    if (
+        not refresh
+        and _cached_models[1]
+        and (now - _cached_models[0]) < _MODELS_CACHE_TTL
+    ):
         return _cached_models[1]
 
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get("https://openrouter.ai/api/v1/models")
-            if resp.status_code == 200:
-                data = resp.json().get("data", [])
-                models = parse_openrouter_models(data)
-                if models:
-                    _cached_models = (now, models)
-                    return models
+            if resp.status_code == HTTPStatus.OK:
+                raw_data = resp.json().get("data", [])
+                models = parse_openrouter_models(raw_data)
+                _cached_models = (now, models)
+                return models
     except Exception:
         pass
 
@@ -141,7 +162,7 @@ async def run_matching_batch(
     engine: EngineDep,
     manager: SettingsDep,
     resumes: ResumeDep,
-    limit: int = Query(50, ge=1, le=500),
+    limit: int | None = Query(default=None, ge=1, le=100),
 ) -> MatchingBatchResponse:
     if engine.is_running:
         raise HTTPException(
@@ -177,6 +198,12 @@ async def run_matching_batch(
     )
 
 
+@router.post("/stop", status_code=HTTPStatus.OK)
+def stop_matching_batch(engine: EngineDep) -> dict[str, str]:
+    engine.request_stop()
+    return {"status": "STOPPING", "message": "Graceful stop requested for batch."}
+
+
 @router.get("/status", response_model=MatchingStatusResponse)
 def get_matching_status(
     engine: EngineDep,
@@ -184,23 +211,20 @@ def get_matching_status(
     resumes: ResumeDep,
     repo: RepoDep,
 ) -> MatchingStatusResponse:
-    pending_count = len(repo.get_pending_ai_jobs())
-    has_key = bool(manager.get_settings().openrouter_api_key)
-    has_resumes = len(resumes.get_all_resumes()) > 0
     missing: list[str] = []
-    if not has_key:
-        missing.append("OpenRouter API key is not configured in Settings.")
+    has_resumes = bool(resumes.get_all_resumes())
+    has_key = bool(manager.get_settings().openrouter_api_key)
+    pending_count = len(repo.get_pending_ai_jobs())
+
     if not has_resumes:
         missing.append("At least 1 markdown resume is required.")
+    if not has_key:
+        missing.append("OpenRouter API key is not configured.")
     if pending_count == 0:
-        missing.append("No pending enriched jobs with valid descriptions to evaluate.")
+        missing.append("No pending jobs with enriched descriptions found.")
 
-    can_run = (
-        (not engine.is_running)
-        and has_key
-        and has_resumes
-        and (pending_count > 0)
-    )
+    can_run = len(missing) == 0 and not engine.is_running
+
     return MatchingStatusResponse(
         is_running=engine.is_running,
         pending_jobs_count=pending_count,
@@ -209,27 +233,15 @@ def get_matching_status(
     )
 
 
-@router.post("/stop")
-def stop_matching_batch(engine: EngineDep) -> dict[str, str]:
-    engine.request_stop()
-    return {
-        "status": "STOPPING",
-        "message": "AI matching batch termination requested.",
-    }
-
-
 @router.get("/approved-jobs", response_model=ApprovedJobsListResponse)
-def get_approved_jobs(
+def list_approved_jobs(
     repo: RepoDep,
-    limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-    min_score: int = Query(70, ge=0, le=100),
-    is_applied: bool | None = None,
-    matched_slot: int | None = Query(None, ge=1, le=4),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    min_score: int = Query(default=70, ge=0, le=100),
+    is_applied: bool | None = Query(default=None),
+    matched_slot: int | None = Query(default=None, ge=1, le=4),
 ) -> ApprovedJobsListResponse:
-    total_count = repo.count_approved_jobs(
-        applied_only=is_applied, min_score=min_score, matched_slot=matched_slot
-    )
     rows = repo.get_approved_jobs(
         limit=limit,
         offset=offset,
@@ -237,33 +249,41 @@ def get_approved_jobs(
         min_score=min_score,
         matched_slot=matched_slot,
     )
-    summaries = [
+    total_count = repo.count_approved_jobs(
+        applied_only=is_applied,
+        min_score=min_score,
+        matched_slot=matched_slot,
+    )
+    jobs = [
         ApprovedJobSummary(
             job_id=str(r["job_id"]),
             role=str(r["role"]),
-            company=str(r["company"]),
-            location=str(r["location"]),
+            company=str(r.get("company") or ""),
+            location=str(r.get("location") or ""),
             job_link=str(r["job_link"]),
-            direct_job_link=_opt_str(r.get("direct_job_link")),
-            date_posted=_opt_str(r.get("date_posted")),
-            is_remote=bool(r["is_remote"]),
-            matched_slot=int(str(r["matched_resume_slot"])),
+            direct_job_link=(
+                str(r["direct_job_link"]) if r.get("direct_job_link") else None
+            ),
+            date_posted=str(r.get("date_posted") or ""),
+            is_remote=bool(r.get("is_remote", False)),
+            matched_slot=int(cast(int, r["matched_resume_slot"])),
             matched_name=str(r["matched_resume_name"]),
-            score=int(str(r["match_score"])),
+            score=int(cast(int, r["match_score"])),
             rationale=str(r["match_rationale"]),
-            salary_estimate=str(r["salary_estimate"]),
-            is_applied=bool(r["is_applied"]),
-            applied_at=_opt_str(r.get("applied_at")),
+            salary_estimate=str(r.get("salary_estimate") or "Market Rate"),
+            is_applied=bool(r.get("is_applied", 0)),
+            applied_at=str(r["applied_at"]) if r.get("applied_at") else None,
             created_at=str(r["created_at"]),
         )
         for r in rows
     ]
-    return ApprovedJobsListResponse(total_count=total_count, jobs=summaries)
+    return ApprovedJobsListResponse(total_count=total_count, jobs=jobs)
 
 
 @router.get("/approved-jobs/{job_id}", response_model=ApprovedJobDetailResponse)
 def get_approved_job_detail(
-    job_id: str, repo: RepoDep
+    job_id: str,
+    repo: RepoDep,
 ) -> ApprovedJobDetailResponse:
     row = repo.get_approved_job(job_id)
     if not row:
@@ -271,61 +291,54 @@ def get_approved_job_detail(
             status_code=HTTPStatus.NOT_FOUND,
             detail=f"Approved job with ID '{job_id}' not found.",
         )
+
     return ApprovedJobDetailResponse(
         job_id=str(row["job_id"]),
         role=str(row["role"]),
-        company=str(row["company"]),
-        location=str(row["location"]),
+        company=str(row.get("company") or ""),
+        location=str(row.get("location") or ""),
         job_link=str(row["job_link"]),
-        direct_job_link=_opt_str(row.get("direct_job_link")),
-        matched_slot=int(str(row["matched_resume_slot"])),
-        matched_name=str(row["matched_resume_name"]),
-        score=int(str(row["match_score"])),
-        rationale=str(row["match_rationale"]),
-        experience_required_range=str(row["experience_required_range"]),
-        top_matching_skills=_safe_json_loads(row.get("top_matching_skills"), []),
-        critical_gaps=_safe_json_loads(row.get("critical_gaps"), []),
-        salary_estimate=str(row["salary_estimate"]),
-        referral_message=str(row.get("referral_message") or ""),
-        interview_prep_topics=_safe_json_loads(
-            row.get("interview_prep_topics"), []
+        direct_job_link=(
+            str(row["direct_job_link"]) if row.get("direct_job_link") else None
         ),
-        interview_rounds=_safe_json_loads(row.get("interview_rounds_json"), []),
-        all_scores=_safe_json_loads(row.get("all_scores_json"), []),
-        is_applied=bool(row["is_applied"]),
-        applied_at=_opt_str(row.get("applied_at")),
+        matched_slot=int(cast(int, row["matched_resume_slot"])),
+        matched_name=str(row["matched_resume_name"]),
+        score=int(cast(int, row["match_score"])),
+        rationale=str(row["match_rationale"]),
+        experience_required_range=str(
+            row.get("experience_required_range") or "Not specified"
+        ),
+        top_matching_skills=_parse_json_list(row.get("top_matching_skills")),
+        critical_gaps=_parse_json_list(row.get("critical_gaps")),
+        salary_estimate=str(row.get("salary_estimate") or "Market Rate"),
+        referral_message=str(row.get("referral_message") or ""),
+        interview_prep_topics=_parse_json_list(row.get("interview_prep_topics")),
+        interview_rounds=_parse_json_list(row.get("interview_rounds_json")),
+        all_scores=_parse_json_list(row.get("all_scores_json")),
+        is_applied=bool(row.get("is_applied", 0)),
+        applied_at=str(row["applied_at"]) if row.get("applied_at") else None,
         created_at=str(row["created_at"]),
     )
 
 
 @router.patch(
-    "/approved-jobs/{job_id}/applied",
-    response_model=JobAppliedUpdateResponse,
+    "/approved-jobs/{job_id}/applied", response_model=JobAppliedUpdateResponse
 )
-def toggle_job_applied_status(
+def update_job_applied_status(
     job_id: str,
-    payload: JobAppliedUpdateRequest,
+    update: JobAppliedUpdateRequest,
     repo: RepoDep,
 ) -> JobAppliedUpdateResponse:
-    updated = repo.toggle_job_applied(job_id, payload.is_applied)
-    if not updated:
+    row = repo.get_approved_job(job_id)
+    if not row:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
             detail=f"Approved job with ID '{job_id}' not found.",
         )
-    row = repo.get_approved_job(job_id)
-    applied_at = _opt_str(row.get("applied_at")) if row else None
+    applied_at = datetime.now(UTC).isoformat() if update.is_applied else None
+    repo.toggle_job_applied(job_id, update.is_applied)
     return JobAppliedUpdateResponse(
         job_id=job_id,
-        is_applied=payload.is_applied,
+        is_applied=update.is_applied,
         applied_at=applied_at,
     )
-
-
-def _safe_json_loads(raw: Any, default: Any) -> Any:
-    if not raw or not isinstance(raw, str):
-        return default
-    try:
-        return json.loads(raw)
-    except Exception:
-        return default

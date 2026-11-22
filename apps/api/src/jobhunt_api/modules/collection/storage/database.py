@@ -94,9 +94,7 @@ def _migrate_columns_if_missing(conn: sqlite3.Connection) -> None:
             "ALTER TABLE raw_job_hunt ADD COLUMN ai_score INTEGER DEFAULT NULL"
         )
     if "ai_remark" not in raw_cols:
-        conn.execute(
-            "ALTER TABLE raw_job_hunt ADD COLUMN ai_remark TEXT DEFAULT NULL"
-        )
+        conn.execute("ALTER TABLE raw_job_hunt ADD COLUMN ai_remark TEXT DEFAULT NULL")
 
     resume_cols = [
         row[1] for row in conn.execute("PRAGMA table_info(resumes)").fetchall()
