@@ -2,3 +2,4 @@ export * from './client';
 export * from './profileService';
 export * from './resumeService';
 export * from './searchRolesService';
+export * from './authService';

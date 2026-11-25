@@ -14,7 +14,9 @@ import {
 import MenuIcon from '@mui/icons-material/Menu';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '@/context/AuthContext';
 
 export const TOPBAR_HEIGHT = 56;
 
@@ -32,18 +34,16 @@ export default function TopBar({
   showMenuButton,
 }: TopBarProps) {
   const navigate = useNavigate();
+  const { lock } = useAuth();
   const [profileAnchorEl, setProfileAnchorEl] = useState<null | HTMLElement>(null);
 
   const handleProfileClick = (event: React.MouseEvent<HTMLElement>) => {
     setProfileAnchorEl(event.currentTarget);
   };
 
-  const handleLogout = () => {
+  const handleLock = () => {
     setProfileAnchorEl(null);
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('jobhunt_session_token');
-    }
-    navigate('/dashboard');
+    lock();
   };
 
   return (
@@ -58,60 +58,84 @@ export default function TopBar({
         zIndex: (theme) => theme.zIndex.drawer + 1,
       }}
     >
-      <Toolbar sx={{ height: '100%', px: { xs: 2, sm: 3 }, minHeight: 'unset !important' }}>
+      <Toolbar sx={{ height: TOPBAR_HEIGHT, minHeight: `${TOPBAR_HEIGHT}px !important`, px: { xs: 2, sm: 3 } }}>
         {showMenuButton && (
-          <IconButton onClick={onMenuClick} sx={{ mr: 2, color: 'rgba(255, 255, 255, 0.6)' }}>
+          <IconButton
+            edge="start"
+            color="inherit"
+            aria-label="menu"
+            onClick={onMenuClick}
+            sx={{ mr: 2, display: { md: 'none' } }}
+          >
             <MenuIcon />
           </IconButton>
         )}
 
-        {/* Engine Status Indicator */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <FiberManualRecordIcon
-            sx={{
-              fontSize: 10,
-              color: '#22C55E',
-              animation: 'pulse 2s infinite',
-              '@keyframes pulse': {
-                '0%, 100%': { opacity: 1 },
-                '50%': { opacity: 0.3 },
-              },
-            }}
-          />
+        {/* Brand / Logo */}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexGrow: 1 }}>
           <Typography
+            variant="h6"
+            component="div"
             sx={{
-              fontFamily: "'JetBrains Mono', monospace",
-              fontSize: '0.7rem',
-              fontWeight: 700,
-              letterSpacing: '0.08em',
-              color: 'rgba(255, 255, 255, 0.7)',
+              fontFamily: "'Chakra Petch', sans-serif",
+              fontWeight: 800,
+              fontSize: '1.25rem',
+              letterSpacing: '0.05em',
+              background: 'linear-gradient(135deg, #FF4D00 0%, #FF7A00 100%)',
+              WebkitBackgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 0.8,
             }}
           >
-            ENGINE: ACTIVE
+            JOBHUNT
           </Typography>
+
+          <Box
+            sx={{
+              display: { xs: 'none', sm: 'flex' },
+              alignItems: 'center',
+              gap: 0.6,
+              px: 1,
+              py: 0.25,
+              borderRadius: 1,
+              backgroundColor: 'rgba(34, 197, 94, 0.08)',
+              border: '1px solid rgba(34, 197, 94, 0.2)',
+            }}
+          >
+            <FiberManualRecordIcon sx={{ fontSize: 8, color: '#22C55E' }} />
+            <Typography
+              variant="caption"
+              sx={{
+                color: '#22C55E',
+                fontWeight: 700,
+                fontSize: '0.65rem',
+                letterSpacing: '0.08em',
+                fontFamily: "'JetBrains Mono', monospace",
+              }}
+            >
+              ACTIVE
+            </Typography>
+          </Box>
         </Box>
 
-        <Box sx={{ flex: 1 }} />
-
-        {/* Actions */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        {/* Right Action Icons */}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           {onRefresh && (
             <IconButton
-              size="small"
               onClick={onRefresh}
               disabled={isLoading}
+              size="small"
               sx={{
-                color: 'rgba(255, 255, 255, 0.6)',
-                '&:hover': {
-                  color: '#FFFFFF',
-                  backgroundColor: 'rgba(255, 255, 255, 0.05)',
-                },
+                color: 'rgba(255, 255, 255, 0.7)',
+                '&:hover': { color: '#FF4D00', backgroundColor: 'rgba(255, 77, 0, 0.08)' },
               }}
             >
               {isLoading ? (
-                <CircularProgress size={16} sx={{ color: '#FF4D00' }} />
+                <CircularProgress size={18} sx={{ color: '#FF4D00' }} />
               ) : (
-                <RefreshIcon sx={{ fontSize: 18 }} />
+                <RefreshIcon sx={{ fontSize: 20 }} />
               )}
             </IconButton>
           )}
@@ -178,7 +202,7 @@ export default function TopBar({
               Candidate
             </Typography>
             <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.4)', display: 'block' }}>
-              Local Desktop Session
+              Master Session
             </Typography>
           </Box>
           <Divider sx={{ borderColor: 'rgba(255, 255, 255, 0.06)' }} />
@@ -189,8 +213,9 @@ export default function TopBar({
             Settings
           </MenuItem>
           <Divider sx={{ borderColor: 'rgba(255, 255, 255, 0.06)' }} />
-          <MenuItem onClick={handleLogout} sx={{ color: '#FF4444 !important' }}>
-            Logout
+          <MenuItem onClick={handleLock} sx={{ color: '#FF7A00 !important', display: 'flex', alignItems: 'center', gap: 1 }}>
+            <LockOutlinedIcon sx={{ fontSize: 16 }} />
+            Lock App
           </MenuItem>
         </Menu>
       </Toolbar>
