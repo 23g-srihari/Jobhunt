@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from ..config import settings
+from ..modules.candidate import CandidateProfileService
 from ..modules.collection.adapters.jobspy.indeed.collector import IndeedJobCollector
 from ..modules.collection.adapters.jobspy.linkedin.collector import (
     LinkedInJobCollector,
@@ -31,6 +32,9 @@ from ..modules.matching import (
 )
 from ..modules.resumes import ResumeStorageManager
 from .routes import (
+    candidate_profile as _candidate_profile_module,
+)
+from .routes import (
     collection as _collection_module,
 )
 from .routes import (
@@ -48,6 +52,7 @@ from .routes import (
 from .routes import (
     search_profiles as _search_profiles_module,
 )
+from .routes.candidate_profile import get_candidate_service
 from .routes.collection import get_collectors, get_state_store
 from .routes.logs import get_broadcaster
 from .routes.matching import get_matching_engine, get_settings_manager
@@ -70,6 +75,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(_collection_module.router)
     app.include_router(_logs_module.router)
     app.include_router(_matching_module.router)
+    app.include_router(_candidate_profile_module.router)
 
     @app.get("/health")
     def health_check() -> dict[str, str]:
@@ -105,6 +111,7 @@ def create_app(
     resume_manager: ResumeStorageManager | None = None,
     matching_settings_manager: MatchingSettingsManager | None = None,
     matching_batch_engine: JobMatchingBatchEngine | None = None,
+    candidate_service: CandidateProfileService | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title=settings.api_title, docs_url=None, redoc_url=None, openapi_url=None
@@ -114,6 +121,9 @@ def create_app(
     state_store = collection_state_store or InMemoryCollectionStateStore()
     broadcaster = log_broadcaster or LogEventBroadcaster()
     repo = repository or JobHuntRepository(Path("data/jobhunt.db"))
+    cand_service = candidate_service or CandidateProfileService(
+        db_path=Path("data/jobhunt.db")
+    )
 
     def _resume_log(level: str, message: str) -> None:
         lvl = (
@@ -178,6 +188,7 @@ def create_app(
             "resume_manager": resumes_mgr,
             "matching_settings_manager": settings_mgr,
             "matching_batch_engine": matching_engine,
+            "candidate_profile_service": cand_service,
         },
     )
 
@@ -198,6 +209,9 @@ def create_app(
             ),
             get_matching_engine: (
                 matching_engine if matching_batch_engine is not None else None
+            ),
+            get_candidate_service: (
+                cand_service if candidate_service is not None else None
             ),
         },
     )
