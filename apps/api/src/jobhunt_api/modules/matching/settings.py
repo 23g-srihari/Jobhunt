@@ -68,6 +68,7 @@ class MatchingSettingsPublic(BaseModel):
     concurrency: int = DEFAULT_CONCURRENCY
     match_threshold: int = DEFAULT_MATCH_THRESHOLD
     updated_at: str | None = None
+    is_model_available: bool = True
 
 
 class MatchingSettingsUpdate(BaseModel):

@@ -1,7 +1,8 @@
 """Transport schemas for AI job matching and approved jobs endpoints."""
 
 import contextlib
-from typing import Any
+import json
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -102,13 +103,18 @@ def parse_openrouter_models(
         pricing = item.get("pricing") or {}
         prompt_p, comp_p, cached_p = 0.0, 0.0, 0.0
         with contextlib.suppress(ValueError, TypeError):
-            prompt_p = float(pricing.get("prompt") or 0.0) * 1_000_000
-            comp_p = float(pricing.get("completion") or 0.0) * 1_000_000
-            cached_p = float(pricing.get("cached_prompt") or prompt_p * 0.25)
+            raw_prompt = float(pricing.get("prompt") or 0.0)
+            prompt_p = max(0.0, raw_prompt * 1_000_000)
+            raw_comp = float(pricing.get("completion") or 0.0)
+            comp_p = max(0.0, raw_comp * 1_000_000)
+            raw_cached = float(pricing.get("cached_prompt") or raw_prompt * 0.25)
+            multiplier = 1_000_000 if raw_cached < 1 else 1
+            cached_p = max(0.0, raw_cached * multiplier)
 
         ctx_len = 4096
         with contextlib.suppress(ValueError, TypeError):
-            ctx_len = int(item.get("context_length") or 4096)
+            raw_ctx = int(item.get("context_length") or 4096)
+            ctx_len = max(0, raw_ctx)
 
         is_free = mid.endswith(":free") or (prompt_p == 0.0 and comp_p == 0.0)
         parsed.append(
@@ -138,28 +144,25 @@ class ApprovedJobSummary(BaseModel):
     job_link: str
     direct_job_link: str | None = None
     date_posted: str | None = None
-    is_remote: bool
-    matched_slot: int
-    matched_name: str
-    score: int
-    rationale: str
+    matched_resume_name: str
+    match_score: int
     salary_estimate: str
-    is_applied: bool
-    applied_at: str | None = None
     created_at: str
+    is_applied: bool = False
+    applied_at: str | None = None
 
 
 class ApprovedJobsListResponse(BaseModel):
-    """Paginated list of approved jobs."""
+    """Paginated or complete list of approved jobs."""
 
     model_config = ConfigDict(frozen=True)
 
-    total_count: int = Field(ge=0, description="Total matching approved jobs count")
-    jobs: list[ApprovedJobSummary] = Field(description="List of approved jobs")
+    total: int
+    items: list[ApprovedJobSummary]
 
 
 class ApprovedJobDetailResponse(BaseModel):
-    """Complete tactical intelligence for the job details drawer."""
+    """Full detail view of an approved job for drill-down modal."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -169,36 +172,107 @@ class ApprovedJobDetailResponse(BaseModel):
     location: str
     job_link: str
     direct_job_link: str | None = None
-    matched_slot: int
-    matched_name: str
-    score: int
-    rationale: str
+    date_posted: str | None = None
+    description: str | None = None
+    is_remote: bool = False
+    collected_at: str
+    matched_resume_slot: int
+    matched_resume_name: str
+    match_score: int
     experience_required_range: str
+    match_rationale: str
     top_matching_skills: list[str]
     critical_gaps: list[str]
     salary_estimate: str
-    referral_message: str
     interview_prep_topics: list[str]
-    interview_rounds: list[dict[str, object]]
-    all_scores: list[dict[str, object]]
-    is_applied: bool
+    interview_rounds: list[dict[str, Any]]
+    referral_message: str
+    all_scores: dict[str, int]
+    is_applied: bool = False
     applied_at: str | None = None
     created_at: str
 
 
 class JobAppliedUpdateRequest(BaseModel):
-    """Payload to toggle applied status of an approved job."""
+    """Request payload to toggle or set applied status."""
 
     model_config = ConfigDict(frozen=True)
 
-    is_applied: bool = Field(description="True if applied, False to unmark")
+    is_applied: bool
 
 
 class JobAppliedUpdateResponse(BaseModel):
-    """Response after toggling applied status."""
+    """Response returned after updating applied status."""
 
     model_config = ConfigDict(frozen=True)
 
     job_id: str
     is_applied: bool
     applied_at: str | None = None
+    message: str
+
+
+def parse_json_list(val: object) -> list[Any]:
+    """Parse JSON string into a list safely, returning empty list on failure."""
+    if val:
+        with contextlib.suppress(Exception):
+            res = json.loads(str(val))
+            if isinstance(res, list):
+                return res
+    return []
+
+
+def row_to_approved_summary(r: dict[str, Any]) -> ApprovedJobSummary:
+    """Convert database row to ApprovedJobSummary transport model."""
+    return ApprovedJobSummary(
+        job_id=str(r["job_id"]),
+        role=str(r["role"]),
+        company=str(r.get("company") or ""),
+        location=str(r.get("location") or ""),
+        job_link=str(r["job_link"]),
+        direct_job_link=(
+            str(r["direct_job_link"]) if r.get("direct_job_link") else None
+        ),
+        date_posted=str(r.get("date_posted") or ""),
+        matched_resume_name=str(r["matched_resume_name"]),
+        match_score=int(cast(int, r["match_score"])),
+        salary_estimate=str(r.get("salary_estimate") or "Market Rate"),
+        created_at=str(r["created_at"]),
+        is_applied=bool(r.get("is_applied", 0)),
+        applied_at=str(r["applied_at"]) if r.get("applied_at") else None,
+    )
+
+
+def row_to_approved_detail(row: dict[str, Any]) -> ApprovedJobDetailResponse:
+    """Convert database row to ApprovedJobDetailResponse transport model."""
+    return ApprovedJobDetailResponse(
+        job_id=str(row["job_id"]),
+        role=str(row["role"]),
+        company=str(row.get("company") or ""),
+        location=str(row.get("location") or ""),
+        job_link=str(row["job_link"]),
+        direct_job_link=(
+            str(row["direct_job_link"]) if row.get("direct_job_link") else None
+        ),
+        date_posted=str(row.get("date_posted") or ""),
+        description=str(row.get("description") or ""),
+        is_remote=bool(row.get("is_remote", False)),
+        collected_at=str(row.get("collected_at") or row.get("created_at") or ""),
+        matched_resume_slot=int(cast(int, row["matched_resume_slot"])),
+        matched_name=str(row["matched_resume_name"]),
+        score=int(cast(int, row["match_score"])),
+        match_rationale=str(row["match_rationale"]),
+        experience_required_range=str(
+            row.get("experience_required_range") or "Not specified"
+        ),
+        top_matching_skills=parse_json_list(row.get("top_matching_skills")),
+        critical_gaps=parse_json_list(row.get("critical_gaps")),
+        salary_estimate=str(row.get("salary_estimate") or "Market Rate"),
+        referral_message=str(row.get("referral_message") or ""),
+        interview_prep_topics=parse_json_list(row.get("interview_prep_topics")),
+        interview_rounds=parse_json_list(row.get("interview_rounds_json")),
+        all_scores=parse_json_list(row.get("all_scores_json")),
+        is_applied=bool(row.get("is_applied", 0)),
+        applied_at=str(row["applied_at"]) if row.get("applied_at") else None,
+        created_at=str(row["created_at"]),
+    )
