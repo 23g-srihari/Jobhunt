@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from ..config import settings
 from ..modules.candidate import CandidateProfileService
@@ -115,6 +116,21 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(
         title=settings.api_title, docs_url=None, redoc_url=None, openapi_url=None
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:1420",
+            "http://127.0.0.1:1420",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
     profile_service = service or SearchProfileService()

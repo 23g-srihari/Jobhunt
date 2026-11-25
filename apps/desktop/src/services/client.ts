@@ -34,13 +34,16 @@ export async function apiRequest<T>(
     const token = typeof window !== 'undefined' ? localStorage.getItem('jobhunt_session_token') : null;
     const authHeader: Record<string, string> = token ? { 'Authorization': `Bearer ${token}` } : {};
 
+    const isFormData = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
+    const defaultHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
+
     const url = `${API_CONFIG.baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
 
     const response = await fetch(url, {
       ...fetchOptions,
       signal: controller.signal,
       headers: {
-        'Content-Type': 'application/json',
+        ...defaultHeaders,
         ...authHeader,
         ...fetchOptions.headers,
       },
@@ -55,6 +58,10 @@ export async function apiRequest<T>(
         response.status,
         errorData
       );
+    }
+
+    if (response.status === 204) {
+      return {} as T;
     }
 
     return await response.json();
