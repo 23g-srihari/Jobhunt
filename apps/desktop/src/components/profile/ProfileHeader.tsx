@@ -1,17 +1,17 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import {
   Box,
   Typography,
-  IconButton,
   Avatar,
+  IconButton,
   TextField,
   useTheme,
+  alpha,
 } from '@mui/material';
+import EditIcon from '@mui/icons-material/Edit';
 import CameraAltIcon from '@mui/icons-material/CameraAlt';
 import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
-import EditIcon from '@mui/icons-material/Edit';
-import { alpha } from '@mui/material/styles';
 import { CandidateProfileData } from '@/types/profile';
 
 interface ProfileHeaderProps {
@@ -21,12 +21,13 @@ interface ProfileHeaderProps {
 
 export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps) {
   const theme = useTheme();
-  const [isEditingName, setIsEditingName] = useState(false);
-  const [tempName, setTempName] = useState(profile.fullName);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [tempName, setTempName] = useState(profile.fullName);
+
   const handleNameSave = () => {
-    onUpdate({ fullName: tempName });
+    onUpdate({ fullName: tempName.trim() });
     setIsEditingName(false);
   };
 
@@ -37,8 +38,13 @@ export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps)
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      const url = URL.createObjectURL(file);
-      onUpdate({ avatarUrl: url });
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          onUpdate({ avatarUrl: reader.result });
+        }
+      };
+      reader.readAsDataURL(file);
     }
   };
 
@@ -143,7 +149,10 @@ export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps)
           </Box>
         ) : (
           <Box
-            onClick={() => setIsEditingName(true)}
+            onClick={() => {
+              setTempName(profile.fullName);
+              setIsEditingName(true);
+            }}
             sx={{
               display: 'flex',
               alignItems: 'center',
@@ -162,7 +171,7 @@ export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps)
                 fontWeight: 700,
               }}
             >
-              {profile.fullName || 'User Name'}
+              {profile.fullName || 'Your Name (Click to edit)'}
             </Typography>
             <EditIcon
               className="edit-icon"
@@ -176,8 +185,14 @@ export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps)
           </Box>
         )}
 
+        {profile.headline && (
+          <Typography variant="body1" sx={{ color: 'primary.main', fontWeight: 600, mb: 0.5 }}>
+            {profile.headline}
+          </Typography>
+        )}
+
         <Typography variant="body2" sx={{ color: 'text.secondary', letterSpacing: '0.05em' }}>
-          {profile.email} {profile.location && `• ${profile.location}`}
+          {profile.email || 'No email configured'} {profile.location && `• ${profile.location}`}
         </Typography>
       </Box>
     </Box>
