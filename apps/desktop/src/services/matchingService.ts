@@ -13,6 +13,7 @@ export interface MatchingSettings {
 
 export interface MatchingSettingsUpdatePayload {
   openrouter_api_key?: string;
+  clear_api_key?: boolean;
   selected_model?: string;
   fallback_model?: string;
   concurrency?: number;
@@ -48,15 +49,26 @@ export const matchingService = {
     });
   },
 
-  async testConnection(apiKey?: string): Promise<ConnectionTestResult> {
-    const body = apiKey ? JSON.stringify({ api_key: apiKey }) : JSON.stringify({});
+  async testOpenRouterKey(apiKey?: string): Promise<ConnectionTestResult> {
     return apiRequest<ConnectionTestResult>('/matching/test-connection', {
       method: 'POST',
-      body,
+      body: JSON.stringify({ api_key: apiKey || '' }),
     });
   },
 
-  async listModels(refresh = false): Promise<OpenRouterModelItem[]> {
+  testConnection(apiKey?: string): Promise<ConnectionTestResult> {
+    return this.testOpenRouterKey(apiKey);
+  },
+
+  async deleteApiKey(): Promise<MatchingSettings> {
+    return this.updateSettings({ clear_api_key: true });
+  },
+
+  async getAvailableModels(refresh = false): Promise<OpenRouterModelItem[]> {
     return apiRequest<OpenRouterModelItem[]>(`/matching/models?refresh=${refresh}`);
+  },
+
+  listModels(refresh = false): Promise<OpenRouterModelItem[]> {
+    return this.getAvailableModels(refresh);
   },
 };

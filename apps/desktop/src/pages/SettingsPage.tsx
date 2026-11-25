@@ -26,6 +26,7 @@ import RemoveIcon from '@mui/icons-material/Remove';
 import EditIcon from '@mui/icons-material/Edit';
 import CloseIcon from '@mui/icons-material/Close';
 import CheckIcon from '@mui/icons-material/Check';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import AppLayout from '@/components/layout/AppLayout';
 import {
   matchingService,
@@ -243,6 +244,31 @@ export default function SettingsPage() {
     setIsEditingKey(false);
   };
 
+  const handleDeleteKey = async () => {
+    try {
+      setSaving(true);
+      const res = await matchingService.deleteApiKey();
+      if (res) {
+        setHasApiKey(res.has_api_key);
+        setMaskedKey(res.masked_api_key);
+      } else {
+        setHasApiKey(false);
+        setMaskedKey('');
+      }
+      setOpenRouterKey('');
+      setIsEditingKey(true);
+      setFeedback({
+        message: 'OpenRouter API key deleted. Please enter a new key.',
+        severity: 'success',
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete API key';
+      setFeedback({ message: msg, severity: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleModelChange = (modelId: string) => {
     if (!modelId) return;
     setSelectedModel(modelId);
@@ -376,7 +402,7 @@ export default function SettingsPage() {
               salary brackets, and interview rounds).
             </Typography>
 
-            {/* Display configured key with Edit icon OR Input Box */}
+            {/* Display configured key with Edit/Delete icon OR Input Box */}
             {hasApiKey && !isEditingKey ? (
               <Box
                 sx={{
@@ -445,6 +471,29 @@ export default function SettingsPage() {
                     }}
                   >
                     EDIT
+                  </Button>
+
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={handleDeleteKey}
+                    disabled={saving}
+                    startIcon={<DeleteOutlineIcon sx={{ fontSize: 14 }} />}
+                    sx={{
+                      fontFamily: "'JetBrains Mono'",
+                      fontSize: '0.72rem',
+                      fontWeight: 700,
+                      px: 1.5,
+                      py: 0.5,
+                      borderColor: 'rgba(239, 68, 68, 0.3)',
+                      color: '#EF4444',
+                      '&:hover': {
+                        borderColor: '#EF4444',
+                        backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                      },
+                    }}
+                  >
+                    DELETE
                   </Button>
                 </Box>
               </Box>

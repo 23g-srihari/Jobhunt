@@ -5,6 +5,8 @@ import WorkIcon from '@mui/icons-material/Work';
 import PersonIcon from '@mui/icons-material/Person';
 import SettingsIcon from '@mui/icons-material/Settings';
 import LogoutIcon from '@mui/icons-material/Logout';
+import { useUserProfile } from '@/context/UserProfileContext';
+import { useAuth } from '@/context/AuthContext';
 
 const ACCENT = '#FF4D00';
 const SURFACE = '#111111';
@@ -31,6 +33,10 @@ export default function Sidebar({ onClose, mobile }: SidebarProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const pathname = location.pathname;
+  const { fullName, initials, avatarUrl } = useUserProfile();
+  const { lock } = useAuth();
+
+  const displayName = fullName.trim() || 'OPERATOR';
 
   const handleNavigation = (path: string) => {
     navigate(path);
@@ -41,7 +47,7 @@ export default function Sidebar({ onClose, mobile }: SidebarProps) {
     if (typeof window !== 'undefined') {
       localStorage.removeItem('jobhunt_session_token');
     }
-    navigate('/dashboard');
+    lock();
   };
 
   return (
@@ -189,31 +195,59 @@ export default function Sidebar({ onClose, mobile }: SidebarProps) {
           justifyContent: 'space-between',
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        <Box
+          onClick={() => handleNavigation('/profile')}
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1.5,
+            cursor: 'pointer',
+            flex: 1,
+            minWidth: 0,
+            p: 0.5,
+            borderRadius: 1,
+            transition: 'background-color 0.15s ease',
+            '&:hover': {
+              backgroundColor: 'rgba(255, 255, 255, 0.04)',
+            },
+          }}
+          title="View Profile"
+        >
           <Box
             sx={{
-              width: 28,
-              height: 28,
-              borderRadius: 0.5,
+              width: 30,
+              height: 30,
+              borderRadius: 0.75,
               backgroundColor: 'rgba(255, 77, 0, 0.1)',
               border: `1px solid rgba(255, 77, 0, 0.3)`,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
+              flexShrink: 0,
+              overflow: 'hidden',
             }}
           >
-            <Typography
-              sx={{
-                fontFamily: "'JetBrains Mono', monospace",
-                fontSize: '0.75rem',
-                fontWeight: 700,
-                color: ACCENT,
-              }}
-            >
-              OP
-            </Typography>
+            {avatarUrl ? (
+              <Box
+                component="img"
+                src={avatarUrl}
+                alt={displayName}
+                sx={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+            ) : (
+              <Typography
+                sx={{
+                  fontFamily: "'JetBrains Mono', monospace",
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  color: ACCENT,
+                }}
+              >
+                {initials}
+              </Typography>
+            )}
           </Box>
-          <Box>
+          <Box sx={{ minWidth: 0, flex: 1 }}>
             <Typography
               sx={{
                 fontFamily: "'Chakra Petch', sans-serif",
@@ -221,15 +255,19 @@ export default function Sidebar({ onClose, mobile }: SidebarProps) {
                 fontWeight: 600,
                 color: TEXT_PRIMARY,
                 lineHeight: 1.2,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                maxWidth: 130,
               }}
             >
-              OPERATOR
+              {displayName.toUpperCase()}
             </Typography>
             <Typography
               sx={{
                 fontFamily: "'JetBrains Mono', monospace",
                 fontSize: '0.65rem',
-                color: TEXT_MUTED,
+                color: '#22C55E',
               }}
             >
               ONLINE
@@ -252,7 +290,7 @@ export default function Sidebar({ onClose, mobile }: SidebarProps) {
               backgroundColor: 'rgba(239, 68, 68, 0.1)',
             },
           }}
-          title="Sign Out"
+          title="Sign Out / Lock App"
         >
           <LogoutIcon sx={{ fontSize: 18 }} />
         </Box>

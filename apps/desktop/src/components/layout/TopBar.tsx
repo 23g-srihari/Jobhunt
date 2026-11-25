@@ -17,6 +17,7 @@ import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
+import { useUserProfile } from '@/context/UserProfileContext';
 
 export const TOPBAR_HEIGHT = 56;
 
@@ -35,7 +36,10 @@ export default function TopBar({
 }: TopBarProps) {
   const navigate = useNavigate();
   const { lock } = useAuth();
+  const { fullName, initials, avatarUrl } = useUserProfile();
   const [profileAnchorEl, setProfileAnchorEl] = useState<null | HTMLElement>(null);
+
+  const displayName = fullName.trim() || 'Candidate';
 
   const handleProfileClick = (event: React.MouseEvent<HTMLElement>) => {
     setProfileAnchorEl(event.currentTarget);
@@ -142,7 +146,7 @@ export default function TopBar({
 
           <Divider orientation="vertical" flexItem sx={{ height: 20, my: 'auto', borderColor: 'rgba(255, 255, 255, 0.08)' }} />
 
-          {/* User Profile Avatar */}
+          {/* User Profile Circular Avatar Button */}
           <IconButton
             onClick={handleProfileClick}
             size="small"
@@ -151,9 +155,13 @@ export default function TopBar({
               border: '1px solid',
               borderColor: profileAnchorEl ? '#FF4D00' : 'rgba(255, 255, 255, 0.12)',
               transition: 'border-color 0.2s',
+              '&:hover': {
+                borderColor: '#FF4D00',
+              },
             }}
           >
             <Avatar
+              src={avatarUrl || undefined}
               sx={{
                 width: 28,
                 height: 28,
@@ -164,7 +172,7 @@ export default function TopBar({
                 fontFamily: "'JetBrains Mono', monospace",
               }}
             >
-              C
+              {initials}
             </Avatar>
           </IconButton>
         </Box>
@@ -199,10 +207,7 @@ export default function TopBar({
         >
           <Box sx={{ px: 2, py: 1.5 }}>
             <Typography variant="body2" sx={{ fontWeight: 600, color: '#fff' }}>
-              Candidate
-            </Typography>
-            <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.4)', display: 'block' }}>
-              Master Session
+              {displayName}
             </Typography>
           </Box>
           <Divider sx={{ borderColor: 'rgba(255, 255, 255, 0.06)' }} />

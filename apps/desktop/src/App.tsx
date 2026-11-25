@@ -6,6 +6,7 @@ import JobsPage from '@/pages/JobsPage';
 import ProfilePage from '@/pages/ProfilePage';
 import SettingsPage from '@/pages/SettingsPage';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { UserProfileProvider } from '@/context/UserProfileContext';
 import PinLockScreen from '@/components/auth/PinLockScreen';
 
 function AppContent() {
@@ -55,7 +56,9 @@ export default function App() {
     <ThemeProvider theme={darkTheme}>
       <CssBaseline />
       <AuthProvider>
-        <AppContent />
+        <UserProfileProvider>
+          <AppContent />
+        </UserProfileProvider>
       </AuthProvider>
     </ThemeProvider>
   );

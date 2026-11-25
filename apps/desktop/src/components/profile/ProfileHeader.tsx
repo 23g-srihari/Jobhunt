@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   Box,
   Typography,
@@ -25,6 +25,12 @@ export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps)
 
   const [isEditingName, setIsEditingName] = useState(false);
   const [tempName, setTempName] = useState(profile.fullName);
+
+  useEffect(() => {
+    if (!isEditingName) {
+      setTempName(profile.fullName);
+    }
+  }, [profile.fullName, isEditingName]);
 
   const handleNameSave = () => {
     onUpdate({ fullName: tempName.trim() });

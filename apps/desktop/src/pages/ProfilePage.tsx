@@ -23,6 +23,7 @@ import {
   searchRolesService,
   toFrontendTargetRole,
 } from '@/services';
+import { useUserProfile } from '@/context/UserProfileContext';
 
 function BlueprintGrid({ children }: { children: React.ReactNode }) {
   const theme = useTheme();
@@ -58,6 +59,7 @@ export default function ProfilePage() {
   const [profile, setProfile] = useState<CandidateProfileData>(INITIAL_PROFILE);
   const [isLoading, setIsLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ message: string; severity: 'success' | 'error' } | null>(null);
+  const { updateUserIdentity } = useUserProfile();
 
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
     resumes: true,
@@ -141,6 +143,7 @@ export default function ProfilePage() {
             const mod = await import('@/mocks/devProfile');
             if (mod?.DEV_MOCK_PROFILE && isMounted) {
               setProfile(mod.DEV_MOCK_PROFILE);
+              updateUserIdentity(mod.DEV_MOCK_PROFILE.fullName, mod.DEV_MOCK_PROFILE.avatarUrl);
               setIsLoading(false);
               return;
             }
@@ -150,6 +153,9 @@ export default function ProfilePage() {
         }
 
         setProfile(loadedCandidate);
+        if (loadedCandidate.fullName || loadedCandidate.avatarUrl) {
+          updateUserIdentity(loadedCandidate.fullName, loadedCandidate.avatarUrl);
+        }
       } catch (err) {
         console.error('Failed to load initial profile data:', err);
       } finally {
@@ -162,7 +168,7 @@ export default function ProfilePage() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [updateUserIdentity]);
 
   const toggleSection = (key: string) => {
     setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -183,6 +189,13 @@ export default function ProfilePage() {
       const merged = { ...profile, ...updated };
       setProfile(merged);
 
+      if (updated.fullName !== undefined || updated.avatarUrl !== undefined) {
+        updateUserIdentity(
+          updated.fullName ?? profile.fullName,
+          updated.avatarUrl ?? profile.avatarUrl
+        );
+      }
+
       try {
         await profileService.updateProfile(merged);
         setFeedback({ message: 'Profile updated', severity: 'success' });
@@ -191,7 +204,7 @@ export default function ProfilePage() {
         setFeedback({ message: 'Failed to save profile', severity: 'error' });
       }
     },
-    [profile]
+    [profile, updateUserIdentity]
   );
 
   // 4-Slot Resumes update (persists to SQLite + disk)
