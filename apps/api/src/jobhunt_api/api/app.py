@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ..config import settings
+from ..modules.auth import AuthService
 from ..modules.candidate import CandidateProfileService
 from ..modules.collection.adapters.jobspy.indeed.collector import IndeedJobCollector
 from ..modules.collection.adapters.jobspy.linkedin.collector import (
@@ -33,6 +34,9 @@ from ..modules.matching import (
 )
 from ..modules.resumes import ResumeStorageManager
 from .routes import (
+    auth as _auth_module,
+)
+from .routes import (
     candidate_profile as _candidate_profile_module,
 )
 from .routes import (
@@ -53,6 +57,7 @@ from .routes import (
 from .routes import (
     search_profiles as _search_profiles_module,
 )
+from .routes.auth import get_auth_service
 from .routes.candidate_profile import get_candidate_service
 from .routes.collection import get_collectors, get_state_store
 from .routes.logs import get_broadcaster
@@ -77,6 +82,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(_logs_module.router)
     app.include_router(_matching_module.router)
     app.include_router(_candidate_profile_module.router)
+    app.include_router(_auth_module.router)
 
     @app.get("/health")
     def health_check() -> dict[str, str]:
@@ -113,6 +119,7 @@ def create_app(
     matching_settings_manager: MatchingSettingsManager | None = None,
     matching_batch_engine: JobMatchingBatchEngine | None = None,
     candidate_service: CandidateProfileService | None = None,
+    auth_service: AuthService | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title=settings.api_title, docs_url=None, redoc_url=None, openapi_url=None
@@ -140,6 +147,7 @@ def create_app(
     cand_service = candidate_service or CandidateProfileService(
         db_path=Path("data/jobhunt.db")
     )
+    auth_svc = auth_service or AuthService(db_path=Path("data/jobhunt.db"))
 
     def _resume_log(level: str, message: str) -> None:
         lvl = (
@@ -205,6 +213,7 @@ def create_app(
             "matching_settings_manager": settings_mgr,
             "matching_batch_engine": matching_engine,
             "candidate_profile_service": cand_service,
+            "auth_service": auth_svc,
         },
     )
 
@@ -229,6 +238,7 @@ def create_app(
             get_candidate_service: (
                 cand_service if candidate_service is not None else None
             ),
+            get_auth_service: (auth_svc if auth_service is not None else None),
         },
     )
 

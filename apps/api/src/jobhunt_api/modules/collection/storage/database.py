@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS user_profile (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS app_security (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    pin_hash TEXT NOT NULL,
+    pin_salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS ai_approved_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id TEXT UNIQUE NOT NULL REFERENCES raw_job_hunt(job_id) ON DELETE CASCADE,

@@ -191,9 +191,11 @@ export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps)
           </Typography>
         )}
 
-        <Typography variant="body2" sx={{ color: 'text.secondary', letterSpacing: '0.05em' }}>
-          {profile.email || 'No email configured'} {profile.location && `• ${profile.location}`}
-        </Typography>
+        {profile.location && (
+          <Typography variant="body2" sx={{ color: 'text.secondary', letterSpacing: '0.05em' }}>
+            {profile.location}
+          </Typography>
+        )}
       </Box>
     </Box>
   );
