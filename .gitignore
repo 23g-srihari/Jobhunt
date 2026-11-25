@@ -20,3 +20,16 @@ data/
 # Documentation and notes
 *.md
 **/*.md
+
+# Legacy reference frontend
+frontend/
+
+# Desktop build artifacts
+apps/desktop/.next/
+apps/desktop/out/
+apps/desktop/dist/
+apps/desktop/node_modules/
+apps/desktop/src-tauri/target/
+
+# Local development mock data (untracked in git)
+apps/desktop/src/mocks/
