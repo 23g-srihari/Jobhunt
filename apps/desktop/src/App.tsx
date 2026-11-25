@@ -3,6 +3,7 @@ import { ThemeProvider, CssBaseline, Box, CircularProgress } from '@mui/material
 import { darkTheme } from '@/theme/darkTheme';
 import DashboardPage from '@/pages/DashboardPage';
 import JobsPage from '@/pages/JobsPage';
+import JobDescriptionPage from '@/pages/JobDescriptionPage';
 import ProfilePage from '@/pages/ProfilePage';
 import SettingsPage from '@/pages/SettingsPage';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
@@ -44,6 +45,7 @@ function AppContent() {
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="/dashboard" element={<DashboardPage />} />
       <Route path="/jobs" element={<JobsPage />} />
+      <Route path="/job-description" element={<JobDescriptionPage />} />
       <Route path="/profile" element={<ProfilePage />} />
       <Route path="/settings" element={<SettingsPage />} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />

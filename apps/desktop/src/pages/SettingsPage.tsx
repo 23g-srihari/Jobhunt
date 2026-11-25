@@ -43,6 +43,7 @@ import {
   TEXT_SEC,
   TEXT_MUTE,
 } from '@/components/settings/SettingsComponents';
+import { JobSpyEngineCard } from '@/components/settings/JobSpyEngineCard';
 
 export interface ModelOption {
   id: string;
@@ -1195,6 +1196,9 @@ export default function SettingsPage() {
               </Box>
             </Box>
           </SettingCard>
+
+          {/* Card 4: Scraper Engine (python-jobspy) */}
+          <JobSpyEngineCard onFeedback={setFeedback} />
 
           {/* Action Button: Save Configuration */}
           <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
