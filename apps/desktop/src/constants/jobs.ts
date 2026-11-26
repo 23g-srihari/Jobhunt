@@ -1,4 +1,4 @@
-import { JobStatus, CompanyTier } from '@/types/job';
+import { JobStatus } from '@/types/job';
 
 export interface JobStatusDetail {
   label: string;
@@ -15,24 +15,8 @@ export const JOB_STATUSES: Record<JobStatus, JobStatusDetail> = {
   REJECTED: { label: 'Rejected', color: '#EF4444', bgColor: 'rgba(239, 68, 68, 0.1)' },
 };
 
-export const COMPANY_TIERS: Record<CompanyTier, { label: string; color: string }> = {
-  0: { label: 'Dream', color: '#A855F7' },
-  1: { label: 'Big Tech', color: '#3B82F6' },
-  2: { label: 'Growth', color: '#22C55E' },
-  3: { label: 'YC Startups', color: '#F59E0B' },
-  4: { label: 'VC Funded', color: '#71717A' },
-  5: { label: 'Seed Stage', color: '#52525B' },
-};
-
 export function getStatusConfig(status: string): JobStatusDetail {
   return JOB_STATUSES[status as JobStatus] || { label: status, color: '#FFFFFF', bgColor: 'rgba(255, 255, 255, 0.1)' };
-}
-
-export function getTierColor(tier?: CompanyTier): string {
-  if (tier !== undefined && COMPANY_TIERS[tier]) {
-    return COMPANY_TIERS[tier].color;
-  }
-  return '#FF4D00';
 }
 
 export function getScoreColor(score: number): string {

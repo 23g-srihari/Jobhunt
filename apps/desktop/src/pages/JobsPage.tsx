@@ -12,7 +12,7 @@ import WorkIcon from '@mui/icons-material/Work';
 import AppLayout from '@/components/layout/AppLayout';
 import { Job, JobStatus } from '@/types/job';
 import { getStatusConfig } from '@/constants/jobs';
-import { MOCK_JOBS } from '@/mocks/jobs';
+import { matchingService, mapSummaryToJob } from '@/services';
 import {
   JobCardList,
   JobCardGrid,
@@ -23,8 +23,9 @@ import {
 } from '@/components/jobs';
 
 export default function JobsPage() {
-  const [jobs, setJobs] = useState<Job[]>(MOCK_JOBS);
-  const [loading, setLoading] = useState(false);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Filter & View State
   const [searchQuery, setSearchQuery] = useState('');
@@ -43,6 +44,30 @@ export default function JobsPage() {
     message: '',
     severity: 'success',
   });
+
+  const loadJobs = useCallback(async (showToast = false) => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const response = await matchingService.getApprovedJobs({ limit: 200, min_score: 0 });
+      setJobs(response.jobs.map(mapSummaryToJob));
+      if (showToast) {
+        setToast({ open: true, message: 'Jobs refreshed from database', severity: 'success' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load approved jobs';
+      setLoadError(msg);
+      if (showToast) {
+        setToast({ open: true, message: msg, severity: 'error' });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadJobs(false);
+  }, [loadJobs]);
 
   // Keyboard Shortcuts ('/' to focus search, 'Escape' to blur/clear)
   useEffect(() => {
@@ -66,12 +91,8 @@ export default function JobsPage() {
   }, []);
 
   const handleRefresh = useCallback(() => {
-    setLoading(true);
-    setTimeout(() => {
-      setLoading(false);
-      setToast({ open: true, message: 'Refreshed mock jobs view', severity: 'success' });
-    }, 450);
-  }, []);
+    void loadJobs(true);
+  }, [loadJobs]);
 
   // Filter & Sort Logic
   const filteredJobs = useMemo(() => {
@@ -142,12 +163,33 @@ export default function JobsPage() {
     setSelectedJob(null);
   }, []);
 
-  const handleStatusChange = (status: JobStatus) => {
-    if (selectedJob) {
-      setJobs((prev) => prev.map((j) => (j.id === selectedJob.id ? { ...j, status } : j)));
-      setToast({ open: true, message: `Job status updated to ${getStatusConfig(status).label}`, severity: 'success' });
-    }
+  const handleStatusChange = async (status: JobStatus) => {
+    const target = selectedJob;
     handleMenuClose();
+    if (!target) return;
+
+    try {
+      const updated = await matchingService.updateJobStage(target.id, status);
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === target.id
+            ? {
+                ...j,
+                status: updated.pipeline_stage,
+                appliedDate: updated.applied_at || undefined,
+              }
+            : j
+        )
+      );
+      setToast({
+        open: true,
+        message: `Stage updated to ${getStatusConfig(updated.pipeline_stage).label}`,
+        severity: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update job stage';
+      setToast({ open: true, message: msg, severity: 'error' });
+    }
   };
 
   const handleClearFilters = () => {
@@ -264,6 +306,18 @@ export default function JobsPage() {
         {/* Content Area */}
         {loading ? (
           <SkeletonLoader />
+        ) : loadError ? (
+          <Alert
+            severity="error"
+            action={
+              <Button color="inherit" size="small" onClick={() => void loadJobs(false)}>
+                Retry
+              </Button>
+            }
+            sx={{ mb: 2 }}
+          >
+            {loadError}
+          </Alert>
         ) : filteredJobs.length === 0 ? (
           <Box
             sx={{
@@ -277,10 +331,12 @@ export default function JobsPage() {
           >
             <WorkIcon sx={{ fontSize: 48, color: 'text.secondary', opacity: 0.5, mb: 2 }} />
             <Typography variant="h6" sx={{ mb: 1, color: '#fff' }}>
-              No jobs found
+              {jobs.length === 0 ? 'No AI-approved jobs yet' : 'No matching jobs found'}
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              Try adjusting your filters
+              {jobs.length === 0
+                ? 'Run a collection and AI matching sweep from Settings to populate tailored opportunities.'
+                : 'Try adjusting your filters'}
             </Typography>
           </Box>
         ) : (

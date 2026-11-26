@@ -16,7 +16,7 @@ export const JobCardGrid = ({ job, onMenuOpen }: JobCardGridProps) => {
 
   return (
     <Paper
-      onClick={() => navigate(`/job-description?id=${job.id}`)}
+      onClick={() => navigate(`/job-description?id=${encodeURIComponent(job.id)}`)}
       sx={{
         p: { xs: 1.5, sm: 2 },
         borderRadius: { xs: 2, sm: 3 },

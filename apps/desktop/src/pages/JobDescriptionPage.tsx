@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Box,
   Typography,
@@ -7,6 +7,7 @@ import {
   Tab,
   Snackbar,
   Alert,
+  CircularProgress,
 } from '@mui/material';
 import DescriptionIcon from '@mui/icons-material/Description';
 import TimelineIcon from '@mui/icons-material/Timeline';
@@ -15,8 +16,15 @@ import PsychologyIcon from '@mui/icons-material/Psychology';
 import StarIcon from '@mui/icons-material/Star';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import AppLayout from '@/components/layout/AppLayout';
-import { Job, Referral, JobStatus } from '@/types/job';
-import { MOCK_JOBS } from '@/mocks/jobs';
+import { Activity, Job, JobStatus, Referral } from '@/types/job';
+import { getStatusConfig } from '@/constants/jobs';
+import {
+  collectionService,
+  LogEventItem,
+  mapDetailToJob,
+  matchingService,
+  profileService,
+} from '@/services';
 import {
   JobHeader,
   JobDescriptionTab,
@@ -26,15 +34,27 @@ import {
   DetailsTab,
 } from '@/components/job-description';
 
+function formatLogTimestamp(iso?: string): string {
+  if (!iso) return 'Unknown time';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleString();
+}
+
 export default function JobDescriptionPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const jobId = searchParams.get('id');
 
   const [job, setJob] = useState<Job | null>(null);
-  const [status, setStatus] = useState('TAILORED');
+  const [loading, setLoading] = useState(Boolean(jobId));
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<JobStatus>('TAILORED');
   const [notes, setNotes] = useState('');
+  const [savingNotes, setSavingNotes] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
+  const [recentLogs, setRecentLogs] = useState<LogEventItem[]>([]);
+  const [candidateName, setCandidateName] = useState('');
   const [referrals, setReferrals] = useState<Referral[]>([]);
   const [selectedReferral, setSelectedReferral] = useState<Referral | null>(null);
   const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
@@ -43,22 +63,109 @@ export default function JobDescriptionPage() {
     severity: 'success',
   });
 
+  const loadJobData = useCallback(async (id: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [detail, logsRes, profileRes] = await Promise.all([
+        matchingService.getApprovedJobDetail(id),
+        collectionService.getRecentLogs(25).catch(() => []),
+        profileService.getProfile().catch(() => null),
+      ]);
+      const mapped = mapDetailToJob(detail);
+      setJob(mapped);
+      setStatus(mapped.status);
+      setNotes(mapped.notes || '');
+      setReferrals(mapped.referrals || []);
+      setSelectedReferral(mapped.referrals?.[0] || null);
+      setRecentLogs(logsRes);
+      if (profileRes?.full_name) {
+        setCandidateName(profileRes.full_name);
+      }
+    } catch (err) {
+      setJob(null);
+      setError(err instanceof Error ? err.message : 'Failed to load job details');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!jobId) {
       setJob(null);
+      setLoading(false);
+      setError(null);
       return;
     }
-    const found = MOCK_JOBS.find((j) => j.id === jobId) || null;
-    if (found) {
-      setJob(found);
-      setStatus(found.status);
-      setNotes(found.notes || '');
-      setReferrals(found.referrals || []);
-      setSelectedReferral(found.referrals?.[0] || null);
-    } else {
-      setJob(null);
+    void loadJobData(jobId);
+  }, [jobId, loadJobData]);
+
+  const activities = useMemo<Activity[]>(() => {
+    if (!job) return [];
+    const items: Activity[] = [];
+
+    if (job.collectedAt) {
+      items.push({
+        id: 'job-discovered',
+        type: 'applied',
+        title: `Job Indexed (${(job.source || 'linkedin').toUpperCase()})`,
+        date: formatLogTimestamp(job.collectedAt),
+        description: `Collected ${job.title} at ${job.company} and stored in SQLite.`,
+        color: '#3B82F6',
+      });
     }
-  }, [jobId]);
+
+    if (job.createdAt) {
+      items.push({
+        id: 'job-evaluated',
+        type: 'status_change',
+        title: `AI Fit Evaluation Completed (${job.matchScore}%)`,
+        date: formatLogTimestamp(job.createdAt),
+        description: `Matched against "${job.matchedResumeName || 'Primary Resume'}". Default stage set to Tailored.`,
+        color: '#22C55E',
+      });
+    }
+
+    if (job.referral_pitch || (job.interviewPrepTopics && job.interviewPrepTopics.length > 0)) {
+      items.push({
+        id: 'job-tailored',
+        type: 'note_added',
+        title: 'Tailored Pitch & Interview Kit Ready',
+        date: formatLogTimestamp(job.createdAt),
+        description: `${job.interviewRounds?.length || 0} interview round(s) and outreach pitch generated.`,
+        color: '#FF4D00',
+      });
+    }
+
+    if (job.appliedDate || job.status !== 'TAILORED') {
+      const stageCfg = getStatusConfig(job.status);
+      items.push({
+        id: 'job-stage',
+        type: 'interview',
+        title: `Pipeline Stage: ${stageCfg.label}`,
+        date: formatLogTimestamp(job.appliedDate || job.createdAt),
+        description:
+          job.appliedDate
+            ? `Manual pipeline status updated (applied ${formatLogTimestamp(job.appliedDate)}).`
+            : `Manual pipeline status updated to ${stageCfg.label}.`,
+        color: stageCfg.color,
+      });
+    }
+
+    for (const [idx, log] of recentLogs.slice(0, 8).entries()) {
+      const lvl = log.level.toUpperCase();
+      items.push({
+        id: `log-${idx}-${log.timestamp}`,
+        type: lvl === 'ERROR' || lvl === 'WARNING' ? 'email' : 'note_added',
+        title: `${log.source} • ${lvl}`,
+        date: formatLogTimestamp(log.timestamp),
+        description: log.message,
+        color: lvl === 'ERROR' ? '#EF4444' : lvl === 'WARNING' ? '#F59E0B' : '#6B7280',
+      });
+    }
+
+    return items;
+  }, [job, recentLogs]);
 
   const handleReferralAction = (referral: Referral, action: 'linkedin' | 'email') => {
     if (action === 'linkedin' && job?.sourceUrl) {
@@ -74,38 +181,78 @@ export default function JobDescriptionPage() {
     );
   };
 
-  const handleSaveNotes = () => {
-    if (job) {
-      setJob({ ...job, notes });
+  const handleSaveNotes = async () => {
+    if (!job) return;
+    setSavingNotes(true);
+    try {
+      const saved = await matchingService.updateJobNotes(job.id, notes);
+      setJob({ ...job, notes: saved.user_notes });
+      setToast({ open: true, message: 'Notes saved to database.', severity: 'success' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save notes';
+      setToast({ open: true, message: msg, severity: 'error' });
+    } finally {
+      setSavingNotes(false);
     }
-    setToast({ open: true, message: 'Notes saved locally.', severity: 'success' });
   };
 
-  const handleStatusChange = (newStatus: string) => {
-    setStatus(newStatus);
-    if (job) {
-      setJob({ ...job, status: newStatus as JobStatus });
+  const handleStatusChange = async (newStatus: string) => {
+    if (!job) return;
+    const targetStage = newStatus as JobStatus;
+    try {
+      const updated = await matchingService.updateJobStage(job.id, targetStage);
+      setStatus(updated.pipeline_stage);
+      setJob({
+        ...job,
+        status: updated.pipeline_stage,
+        appliedDate: updated.applied_at || undefined,
+      });
+      setToast({
+        open: true,
+        message: `Stage updated to ${getStatusConfig(updated.pipeline_stage).label}`,
+        severity: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update stage';
+      setToast({ open: true, message: msg, severity: 'error' });
     }
-    setToast({ open: true, message: `Stage updated to ${newStatus}`, severity: 'success' });
   };
 
   return (
-    <AppLayout>
-      {!job ? (
+    <AppLayout onRefresh={jobId ? () => void loadJobData(jobId) : undefined} isLoading={loading}>
+      {loading ? (
+        <Box sx={{ p: 8, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+          <CircularProgress size={32} sx={{ color: '#FF4D00' }} />
+          <Typography variant="body2" color="text.secondary">
+            Loading job intelligence...
+          </Typography>
+        </Box>
+      ) : !job ? (
         <Box sx={{ p: 6, textAlign: 'center' }}>
           <Typography variant="h6" color="text.secondary" sx={{ mb: 2 }}>
-            {jobId ? 'Job not found' : 'No job selected'}
+            {error ? 'Failed to load job' : jobId ? 'Job not found' : 'No job selected'}
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-            Select a job from the Jobs page to view its details, rationale, outreach pitch, and interview prep.
+            {error || 'Select a job from the Jobs page to view its details, rationale, outreach pitch, and interview prep.'}
           </Typography>
-          <Button
-            variant="outlined"
-            onClick={() => navigate('/jobs')}
-            sx={{ borderColor: '#FF4D00', color: '#FF4D00' }}
-          >
-            Back to Jobs
-          </Button>
+          <Box sx={{ display: 'flex', justifyContent: 'center', gap: 1.5 }}>
+            {error && jobId && (
+              <Button
+                variant="outlined"
+                onClick={() => void loadJobData(jobId)}
+                sx={{ borderColor: '#3B82F6', color: '#3B82F6' }}
+              >
+                Retry
+              </Button>
+            )}
+            <Button
+              variant="outlined"
+              onClick={() => navigate('/jobs')}
+              sx={{ borderColor: '#FF4D00', color: '#FF4D00' }}
+            >
+              Back to Jobs
+            </Button>
+          </Box>
         </Box>
       ) : (
         <Box sx={{ width: '100%', maxWidth: '100%', overflowX: 'hidden', boxSizing: 'border-box' }}>
@@ -156,12 +303,13 @@ export default function JobDescriptionPage() {
           {/* Tab Content Areas */}
           <Box sx={{ mt: 3 }}>
             {activeTab === 0 && <JobDescriptionTab job={job} />}
-            {activeTab === 1 && <ActivityTimelineTab />}
+            {activeTab === 1 && <ActivityTimelineTab activities={activities} />}
             {activeTab === 2 && (
               <ReferralsTab
                 job={job}
                 referrals={referrals}
                 selectedReferral={selectedReferral}
+                candidateName={candidateName}
                 onSelectReferral={setSelectedReferral}
                 onUpdateReferralStatus={handleUpdateReferralStatus}
                 onAction={handleReferralAction}
@@ -171,6 +319,7 @@ export default function JobDescriptionPage() {
               <InterviewPrepTab
                 job={job}
                 notes={notes}
+                savingNotes={savingNotes}
                 onNotesChange={setNotes}
                 onSaveNotes={handleSaveNotes}
               />

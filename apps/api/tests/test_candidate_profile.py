@@ -24,7 +24,7 @@ def test_service_returns_empty_profile_on_fresh_database(tmp_path: Path) -> None
     profile = service.get_profile()
     assert isinstance(profile, CandidateProfile)
     assert profile.full_name == ""
-    assert profile.email == ""
+    assert profile.avatar_url == ""
     assert profile.experiences == []
     assert profile.education == []
 
@@ -37,15 +37,7 @@ def test_service_saves_and_retrieves_profile(tmp_path: Path) -> None:
 
     payload = CandidateProfileUpdate(
         full_name="Alex Mercer",
-        headline="Senior Backend Engineer",
-        email="alex@example.com",
-        phone="+1 555-0199",
-        location="Remote, US",
         avatar_url="https://example.com/avatar.jpg",
-        linkedin_url="https://linkedin.com/in/alex",
-        github_url="https://github.com/alex",
-        portfolio_url="https://alex.dev",
-        leetcode_url="https://leetcode.com/alex",
         experiences=[
             ExperienceItem(
                 id="exp-1",
@@ -77,7 +69,7 @@ def test_service_saves_and_retrieves_profile(tmp_path: Path) -> None:
 
     loaded = service.get_profile()
     assert loaded.full_name == "Alex Mercer"
-    assert loaded.headline == "Senior Backend Engineer"
+    assert loaded.avatar_url == "https://example.com/avatar.jpg"
     assert len(loaded.experiences) == 1
     assert loaded.experiences[0].title == "Lead Architect"
     assert len(loaded.education) == 1
@@ -102,15 +94,7 @@ def test_endpoint_get_and_put_candidate_profile(tmp_path: Path) -> None:
     # 2. Update profile
     update_payload = {
         "full_name": "Jordan Lee",
-        "headline": "Systems Developer",
-        "email": "jordan@example.com",
-        "phone": "+44 20 7946 0991",
-        "location": "London, UK",
         "avatar_url": "",
-        "linkedin_url": "",
-        "github_url": "",
-        "portfolio_url": "",
-        "leetcode_url": "",
         "experiences": [
             {
                 "id": "e-1",

@@ -1,40 +1,24 @@
 """SQLite implementation of collection persistence, logging, and AI approved jobs."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ..contracts import DiscoveredJobPosting
+from .approved_jobs import (
+    ApprovedJobFilter,
+    ApprovedJobRecord,
+    count_filtered_approved_jobs,
+    fetch_approved_job,
+    fetch_approved_jobs,
+    set_job_applied,
+    set_job_notes,
+    set_job_stage,
+    upsert_approved_record,
+)
 from .database import get_connection, init_database
 
-_APPROVED_SELECT = (
-    "a.id, a.job_id, r.role, r.company, r.location, r.job_link, "
-    "r.direct_job_link, r.date_posted, r.is_remote, r.source, "
-    "a.matched_resume_slot, a.matched_resume_name, a.match_score, "
-    "a.experience_required_range, a.match_rationale, a.top_matching_skills, "
-    "a.critical_gaps, a.salary_estimate, a.interview_prep_topics, "
-    "a.interview_rounds_json, a.referral_message, a.all_scores_json, "
-    "a.is_applied, a.applied_at, a.created_at"
-)
-
-
-@dataclass(frozen=True, slots=True)
-class ApprovedJobRecord:
-    """Evaluation data required to insert an approved job."""
-
-    matched_slot: int
-    matched_name: str
-    score: int
-    rationale: str
-    all_scores_json: str
-    experience_required_range: str = "Not specified"
-    top_matching_skills_json: str = "[]"
-    critical_gaps_json: str = "[]"
-    salary_estimate: str = "Market Rate (Location not specified)"
-    interview_prep_topics_json: str = "[]"
-    interview_rounds_json: str = "[]"
-    referral_message: str = ""
+__all__ = ["ApprovedJobFilter", "ApprovedJobRecord", "JobHuntRepository"]
 
 
 class JobHuntRepository:
@@ -223,48 +207,8 @@ class JobHuntRepository:
                 """,
                 (ai_status, score, remark, now_iso, job_id),
             )
-
             if ai_status == "APPROVED" and approved_record is not None:
-                conn.execute(
-                    """
-                    INSERT INTO ai_approved_jobs (
-                        job_id, matched_resume_slot, matched_resume_name,
-                        match_score, experience_required_range, match_rationale,
-                        top_matching_skills, critical_gaps, salary_estimate,
-                        interview_prep_topics, interview_rounds_json,
-                        referral_message, all_scores_json, is_applied, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-                    ON CONFLICT(job_id) DO UPDATE SET
-                        matched_resume_slot = excluded.matched_resume_slot,
-                        matched_resume_name = excluded.matched_resume_name,
-                        match_score = excluded.match_score,
-                        experience_required_range = excluded.experience_required_range,
-                        match_rationale = excluded.match_rationale,
-                        top_matching_skills = excluded.top_matching_skills,
-                        critical_gaps = excluded.critical_gaps,
-                        salary_estimate = excluded.salary_estimate,
-                        interview_prep_topics = excluded.interview_prep_topics,
-                        interview_rounds_json = excluded.interview_rounds_json,
-                        referral_message = excluded.referral_message,
-                        all_scores_json = excluded.all_scores_json;
-                    """,
-                    (
-                        job_id,
-                        approved_record.matched_slot,
-                        approved_record.matched_name,
-                        approved_record.score,
-                        approved_record.experience_required_range,
-                        approved_record.rationale,
-                        approved_record.top_matching_skills_json,
-                        approved_record.critical_gaps_json,
-                        approved_record.salary_estimate,
-                        approved_record.interview_prep_topics_json,
-                        approved_record.interview_rounds_json,
-                        approved_record.referral_message,
-                        approved_record.all_scores_json,
-                        now_iso,
-                    ),
-                )
+                upsert_approved_record(conn, job_id, approved_record, now_iso)
             conn.commit()
 
     def get_approved_jobs(
@@ -276,26 +220,20 @@ class JobHuntRepository:
         matched_slot: int | None = None,
     ) -> list[dict[str, object]]:
         """Return joined view of approved jobs for the primary user dashboard."""
-        where_clauses = ["a.match_score >= ?"]
-        params: list[object] = [min_score]
-        if applied_only is True:
-            where_clauses.append("a.is_applied = 1")
-        elif applied_only is False:
-            where_clauses.append("a.is_applied = 0")
-        if matched_slot is not None:
-            where_clauses.append("a.matched_resume_slot = ?")
-            params.append(matched_slot)
+        filters = ApprovedJobFilter(
+            limit=limit,
+            offset=offset,
+            applied_only=applied_only,
+            min_score=min_score,
+            matched_slot=matched_slot,
+        )
+        return fetch_approved_jobs(self._db_path, filters)
 
-        query = f"""
-        SELECT {_APPROVED_SELECT} FROM ai_approved_jobs a
-        JOIN raw_job_hunt r ON a.job_id = r.job_id
-        WHERE {" AND ".join(where_clauses)}
-        ORDER BY a.match_score DESC, a.created_at DESC LIMIT ? OFFSET ?;
-        """
-        params.extend([limit, offset])
-        with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, tuple(params))
-            return [dict(row) for row in cursor.fetchall()]
+    def query_approved_jobs(
+        self, filters: ApprovedJobFilter
+    ) -> list[dict[str, object]]:
+        """Return joined view of approved jobs using structured filters."""
+        return fetch_approved_jobs(self._db_path, filters)
 
     def count_approved_jobs(
         self,
@@ -304,42 +242,29 @@ class JobHuntRepository:
         matched_slot: int | None = None,
     ) -> int:
         """Count approved jobs matching filter criteria."""
-        where_clauses = ["match_score >= ?"]
-        params: list[object] = [min_score]
-        if applied_only is True:
-            where_clauses.append("is_applied = 1")
-        elif applied_only is False:
-            where_clauses.append("is_applied = 0")
-        if matched_slot is not None:
-            where_clauses.append("matched_resume_slot = ?")
-            params.append(matched_slot)
+        filters = ApprovedJobFilter(
+            applied_only=applied_only,
+            min_score=min_score,
+            matched_slot=matched_slot,
+        )
+        return count_filtered_approved_jobs(self._db_path, filters)
 
-        where_sql = " AND ".join(where_clauses)
-        query = f"SELECT COUNT(*) FROM ai_approved_jobs WHERE {where_sql};"
-        with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, tuple(params))
-            row = cursor.fetchone()
-            return int(row[0]) if row else 0
+    def count_filtered_approved_jobs(self, filters: ApprovedJobFilter) -> int:
+        """Count approved jobs using structured filters."""
+        return count_filtered_approved_jobs(self._db_path, filters)
 
     def get_approved_job(self, job_id: str) -> dict[str, object] | None:
         """Return full details for a single approved job."""
-        query = f"""
-        SELECT {_APPROVED_SELECT} FROM ai_approved_jobs a
-        JOIN raw_job_hunt r ON a.job_id = r.job_id
-        WHERE a.job_id = ?;
-        """
-        with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, (job_id,))
-            row = cursor.fetchone()
-            return dict(row) if row else None
+        return fetch_approved_job(self._db_path, job_id)
 
     def toggle_job_applied(self, job_id: str, is_applied: bool) -> bool:
         """Toggle applied status on an approved job."""
-        applied_at = datetime.now(UTC).isoformat() if is_applied else None
-        query = """
-        UPDATE ai_approved_jobs SET is_applied = ?, applied_at = ? WHERE job_id = ?;
-        """
-        with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, (1 if is_applied else 0, applied_at, job_id))
-            conn.commit()
-            return cursor.rowcount > 0
+        return set_job_applied(self._db_path, job_id, is_applied)
+
+    def update_job_stage(self, job_id: str, stage: str) -> dict[str, object] | None:
+        """Update manual pipeline stage on an approved job."""
+        return set_job_stage(self._db_path, job_id, stage)
+
+    def update_job_notes(self, job_id: str, notes: str) -> bool:
+        """Persist user notes for an approved job."""
+        return set_job_notes(self._db_path, job_id, notes)

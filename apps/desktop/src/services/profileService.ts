@@ -28,15 +28,7 @@ export interface BackendEducationItem {
 
 export interface BackendCandidateProfile {
   full_name: string;
-  headline: string;
-  email: string;
-  phone: string;
-  location: string;
   avatar_url: string;
-  linkedin_url: string;
-  github_url: string;
-  portfolio_url: string;
-  leetcode_url: string;
   experiences: BackendExperienceItem[];
   education: BackendEducationItem[];
   created_at?: string | null;
@@ -101,15 +93,7 @@ export const profileService = {
   async updateProfile(profile: Partial<CandidateProfileData>): Promise<BackendCandidateProfile> {
     const payload = {
       full_name: profile.fullName ?? '',
-      headline: profile.headline ?? '',
-      email: profile.email ?? '',
-      phone: profile.phone ?? '',
-      location: profile.location ?? '',
       avatar_url: profile.avatarUrl ?? '',
-      linkedin_url: profile.linkedInUrl ?? '',
-      github_url: profile.githubUrl ?? '',
-      portfolio_url: profile.portfolioUrl ?? '',
-      leetcode_url: profile.leetcodeUrl ?? '',
       experiences: profile.experiences ? toBackendExperiences(profile.experiences) : [],
       education: profile.education ? toBackendEducation(profile.education) : [],
     };

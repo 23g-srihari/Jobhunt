@@ -51,15 +51,7 @@ export interface ResumeSlotItem {
 
 export interface CandidateProfileData {
   fullName: string;
-  headline: string;
-  email: string;
-  phone?: string;
-  location: string;
   avatarUrl?: string;
-  linkedInUrl?: string;
-  githubUrl?: string;
-  portfolioUrl?: string;
-  leetcodeUrl?: string;
   resumes: ResumeSlotItem[];
   targetRoles: TargetRoleItem[];
   experiences: ExperienceItem[];
@@ -72,10 +64,6 @@ export interface CandidateProfileData {
  */
 export const INITIAL_PROFILE: CandidateProfileData = {
   fullName: '',
-  headline: '',
-  email: '',
-  phone: '',
-  location: '',
   resumes: [
     { slot: 1, customName: 'Resume Slot 1', yearsOfExperience: 0, isConfigured: false },
     { slot: 2, customName: 'Resume Slot 2', yearsOfExperience: 0, isConfigured: false },

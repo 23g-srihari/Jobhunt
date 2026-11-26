@@ -1,4 +1,4 @@
-"""Tests for AI Approved Jobs table, drawer, and applied toggle endpoints."""
+"""Tests for AI Approved Jobs list, detail, applied, stage, and notes endpoints."""
 
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -66,7 +66,7 @@ def _seed_job(repo: JobHuntRepository, raw_id: str) -> str:
         company="TechCorp",
         location="Bengaluru, India",
         job_link=HttpUrl(url),
-        description="A" * 60,
+        description="Full description text for backend engineer role " * 2,
         collected_at=datetime.now(UTC),
     )
     repo.save_jobs([job])
@@ -104,6 +104,7 @@ def test_approved_jobs_listing_and_filtering(test_env: dict[str, Any]) -> None:
     job_item = r1.json()["jobs"][0]
     assert job_item["job_id"] == jid
     assert job_item["score"] == 88
+    assert job_item["pipeline_stage"] == "TAILORED"
     assert job_item["is_applied"] is False
 
     # 2. Filter with min_score above 88 -> 0 jobs
@@ -144,6 +145,9 @@ def test_approved_job_detail_success(test_env: dict[str, Any]) -> None:
     data = resp.json()
     assert data["job_id"] == jid
     assert data["score"] == 92
+    assert data["pipeline_stage"] == "TAILORED"
+    assert data["source"] == "linkedin"
+    assert "Full description text" in data["description"]
     assert data["top_matching_skills"] == ["Python", "FastAPI"]
     assert data["critical_gaps"] == ["Kafka"]
     assert len(data["interview_rounds"]) == 1
@@ -212,6 +216,7 @@ def test_toggle_job_applied_status(test_env: dict[str, Any]) -> None:
     )
     assert r_apply.status_code == HTTPStatus.OK
     assert r_apply.json()["is_applied"] is True
+    assert r_apply.json()["pipeline_stage"] == "APPLIED"
     assert r_apply.json()["applied_at"] is not None
 
     # Filter with is_applied=true
@@ -225,4 +230,104 @@ def test_toggle_job_applied_status(test_env: dict[str, Any]) -> None:
     )
     assert r_unmark.status_code == HTTPStatus.OK
     assert r_unmark.json()["is_applied"] is False
+    assert r_unmark.json()["pipeline_stage"] == "TAILORED"
     assert r_unmark.json()["applied_at"] is None
+
+
+def test_pipeline_stage_transitions_and_persistence(test_env: dict[str, Any]) -> None:
+    client: TestClient = test_env["client"]
+    repo: JobHuntRepository = test_env["repo"]
+
+    jid = _seed_job(repo, "601")
+    record = ApprovedJobRecord(
+        matched_slot=1,
+        matched_name="Senior Backend",
+        score=90,
+        rationale="Great fit",
+        all_scores_json="[]",
+    )
+    repo.save_ai_evaluation_result(jid, "APPROVED", approved_record=record)
+
+    # 404 on unknown job
+    r_404 = client.patch(
+        "/api/matching/approved-jobs/linkedin:missing/stage",
+        json={"stage": "APPLIED"},
+    )
+    assert r_404.status_code == HTTPStatus.NOT_FOUND
+
+    # 422 on invalid stage (e.g., OFFER)
+    r_422 = client.patch(
+        f"/api/matching/approved-jobs/{jid}/stage",
+        json={"stage": "OFFER"},
+    )
+    assert r_422.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+    # Transition TAILORED -> APPLIED -> SCREENING -> TECHNICAL -> GHOSTED -> REJECTED
+    first_applied_at: str | None = None
+    for stage in ("APPLIED", "SCREENING", "TECHNICAL", "GHOSTED", "REJECTED"):
+        res = client.patch(
+            f"/api/matching/approved-jobs/{jid}/stage",
+            json={"stage": stage},
+        )
+        assert res.status_code == HTTPStatus.OK
+        payload = res.json()
+        assert payload["pipeline_stage"] == stage
+        assert payload["is_applied"] is True
+        assert payload["applied_at"] is not None
+        if first_applied_at is None:
+            first_applied_at = payload["applied_at"]
+        else:
+            assert payload["applied_at"] == first_applied_at
+
+    # Filter list by pipeline_stage
+    r_rej = client.get("/api/matching/approved-jobs?pipeline_stage=REJECTED")
+    assert r_rej.status_code == HTTPStatus.OK
+    assert r_rej.json()["total_count"] == 1
+    r_scr = client.get("/api/matching/approved-jobs?pipeline_stage=SCREENING")
+    assert r_scr.json()["total_count"] == 0
+
+    # Re-evaluating the job must preserve manual pipeline_stage
+    repo.save_ai_evaluation_result(jid, "APPROVED", approved_record=record)
+    detail = client.get(f"/api/matching/approved-jobs/{jid}").json()
+    assert detail["pipeline_stage"] == "REJECTED"
+
+    # Reset back to TAILORED clears applied state
+    r_reset = client.patch(
+        f"/api/matching/approved-jobs/{jid}/stage",
+        json={"stage": "TAILORED"},
+    )
+    assert r_reset.status_code == HTTPStatus.OK
+    assert r_reset.json()["pipeline_stage"] == "TAILORED"
+    assert r_reset.json()["is_applied"] is False
+    assert r_reset.json()["applied_at"] is None
+
+
+def test_approved_job_notes_persistence(test_env: dict[str, Any]) -> None:
+    client: TestClient = test_env["client"]
+    repo: JobHuntRepository = test_env["repo"]
+
+    r_404 = client.patch(
+        "/api/matching/approved-jobs/linkedin:missing/notes",
+        json={"notes": "Prep Redis internals"},
+    )
+    assert r_404.status_code == HTTPStatus.NOT_FOUND
+
+    jid = _seed_job(repo, "701")
+    record = ApprovedJobRecord(
+        matched_slot=1,
+        matched_name="Senior Backend",
+        score=86,
+        rationale="Strong distributed systems match",
+        all_scores_json="[]",
+    )
+    repo.save_ai_evaluation_result(jid, "APPROVED", approved_record=record)
+
+    r_save = client.patch(
+        f"/api/matching/approved-jobs/{jid}/notes",
+        json={"notes": "Ask about on-call rotation and k8s cluster scale."},
+    )
+    assert r_save.status_code == HTTPStatus.OK
+    assert "k8s cluster scale" in r_save.json()["user_notes"]
+
+    detail = client.get(f"/api/matching/approved-jobs/{jid}").json()
+    assert detail["user_notes"] == "Ask about on-call rotation and k8s cluster scale."

@@ -27,7 +27,7 @@ export const JobDescriptionTab = ({ job }: JobDescriptionTabProps) => {
             {job.requiredSkills && job.requiredSkills.length > 0 && (
               <Box>
                 <Typography variant="caption" sx={{ fontWeight: 900, color: 'text.secondary', display: 'block', mb: 1.5, letterSpacing: '0.1em' }}>
-                  CORE REQUIREMENTS (VITAL)
+                  TOP MATCHING SKILLS
                 </Typography>
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
                   {job.requiredSkills.map((skill) => (
@@ -40,10 +40,10 @@ export const JobDescriptionTab = ({ job }: JobDescriptionTabProps) => {
                         fontWeight: 900,
                         fontSize: '0.65rem',
                         fontFamily: "'JetBrains Mono', monospace",
-                        backgroundColor: alpha(ACCENT, 0.1),
-                        color: ACCENT,
+                        backgroundColor: alpha('#22C55E', 0.1),
+                        color: '#22C55E',
                         border: '1px solid',
-                        borderColor: alpha(ACCENT, 0.2),
+                        borderColor: alpha('#22C55E', 0.2),
                       }}
                     />
                   ))}
@@ -54,7 +54,7 @@ export const JobDescriptionTab = ({ job }: JobDescriptionTabProps) => {
             {job.preferredSkills && job.preferredSkills.length > 0 && (
               <Box>
                 <Typography variant="caption" sx={{ fontWeight: 900, color: 'text.secondary', display: 'block', mb: 1.5, letterSpacing: '0.1em' }}>
-                  BONUS / DIFFERENTIATORS
+                  CRITICAL GAPS / FOCUS AREAS
                 </Typography>
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
                   {job.preferredSkills.map((skill) => (
@@ -67,31 +67,51 @@ export const JobDescriptionTab = ({ job }: JobDescriptionTabProps) => {
                         fontWeight: 900,
                         fontSize: '0.65rem',
                         fontFamily: "'JetBrains Mono', monospace",
-                        backgroundColor: alpha('#22C55E', 0.05),
-                        color: '#22C55E',
+                        backgroundColor: alpha('#F59E0B', 0.08),
+                        color: '#F59E0B',
                         border: '1px solid',
-                        borderColor: alpha('#22C55E', 0.1),
+                        borderColor: alpha('#F59E0B', 0.25),
                       }}
                     />
                   ))}
                 </Box>
               </Box>
             )}
+
+            {(!job.requiredSkills || job.requiredSkills.length === 0) &&
+              (!job.preferredSkills || job.preferredSkills.length === 0) && (
+                <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.82rem' }}>
+                  No skill breakdown recorded for this evaluation.
+                </Typography>
+              )}
           </Stack>
         </Paper>
 
         {/* WHY THIS ROLE MATCHES TO MY RESUME */}
         <Paper sx={{ p: 3, bgcolor: alpha(ACCENT, 0.03), border: `1px solid ${alpha(ACCENT, 0.1)}`, borderRadius: 1, position: 'relative', overflow: 'hidden' }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5 }}>
             <PsychologyIcon sx={{ color: ACCENT }} />
             <Typography sx={{ fontFamily: "'Chakra Petch', sans-serif", fontWeight: 800, fontSize: '0.85rem', letterSpacing: '0.05em', color: '#fff' }}>
               WHY THIS ROLE MATCHES TO MY RESUME
             </Typography>
           </Box>
-          <Typography variant="body2" sx={{ lineHeight: 1.8, color: alpha('#fff', 0.8), fontStyle: 'italic' }}>
-            &ldquo;This role at {job.company} aligns with your expertise in {job.requiredSkills?.slice(0, 3).join(', ') || 'core software engineering'}.
-            The match score of {job.matchScore}% indicates a {job.matchScore > 85 ? 'strong technical synergy' : 'solid foundation'} for this position.
-            Focus your preparation on their specific requirements as highlighted in the technical stack.&rdquo;
+          {job.matchedResumeName && (
+            <Typography
+              variant="caption"
+              sx={{
+                display: 'block',
+                mb: 1.5,
+                color: ACCENT,
+                fontFamily: "'JetBrains Mono', monospace",
+                fontSize: '0.7rem',
+              }}
+            >
+              MATCHED RESUME: {job.matchedResumeName.toUpperCase()} ({job.matchScore}%)
+            </Typography>
+          )}
+          <Typography variant="body2" sx={{ lineHeight: 1.8, color: alpha('#fff', 0.85) }}>
+            {job.matchRationale ||
+              `Match score: ${job.matchScore}%. Evaluate technical requirements against your matched resume.`}
           </Typography>
         </Paper>
       </Box>

@@ -63,11 +63,11 @@ export const DetailsTab = ({ job, status, onStatusChange }: DetailsTabProps) => 
       {/* Job Details */}
       <Box sx={{ p: 2.5, borderRadius: 3, backgroundColor: '#0A0A0A', border: '1px solid #262626' }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 2, fontSize: '0.9rem', color: '#fff' }}>
-          Job Overview & Details
+          Job Overview &amp; Details
         </Typography>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-            <Typography variant="body2" sx={{ color: 'text.secondary', width: 90, fontSize: '0.8rem' }}>
+            <Typography variant="body2" sx={{ color: 'text.secondary', width: 120, fontSize: '0.8rem' }}>
               Company
             </Typography>
             <Typography variant="body2" sx={{ fontSize: '0.8rem', color: '#fff' }}>
@@ -76,7 +76,7 @@ export const DetailsTab = ({ job, status, onStatusChange }: DetailsTabProps) => 
           </Box>
           {job.location && (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Typography variant="body2" sx={{ color: 'text.secondary', width: 90, fontSize: '0.8rem' }}>
+              <Typography variant="body2" sx={{ color: 'text.secondary', width: 120, fontSize: '0.8rem' }}>
                 Location
               </Typography>
               <Typography variant="body2" sx={{ fontSize: '0.8rem', color: '#fff' }}>
@@ -86,7 +86,7 @@ export const DetailsTab = ({ job, status, onStatusChange }: DetailsTabProps) => 
           )}
           {job.salary && (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Typography variant="body2" sx={{ color: 'text.secondary', width: 90, fontSize: '0.8rem' }}>
+              <Typography variant="body2" sx={{ color: 'text.secondary', width: 120, fontSize: '0.8rem' }}>
                 Salary
               </Typography>
               <Typography variant="body2" sx={{ fontSize: '0.8rem', color: '#fff' }}>
@@ -94,23 +94,53 @@ export const DetailsTab = ({ job, status, onStatusChange }: DetailsTabProps) => 
               </Typography>
             </Box>
           )}
-          {job.postedDate && (
+          {job.matchedResumeName && (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Typography variant="body2" sx={{ color: 'text.secondary', width: 90, fontSize: '0.8rem' }}>
-                Posted
+              <Typography variant="body2" sx={{ color: 'text.secondary', width: 120, fontSize: '0.8rem' }}>
+                Matched Resume
               </Typography>
               <Typography variant="body2" sx={{ fontSize: '0.8rem', color: '#fff' }}>
-                {job.postedDate}
+                {job.matchedResumeName}
+              </Typography>
+            </Box>
+          )}
+          {job.experienceRequiredRange && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+              <Typography variant="body2" sx={{ color: 'text.secondary', width: 120, fontSize: '0.8rem' }}>
+                Experience
+              </Typography>
+              <Typography variant="body2" sx={{ fontSize: '0.8rem', color: '#fff' }}>
+                {job.experienceRequiredRange}
+              </Typography>
+            </Box>
+          )}
+          {job.source && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+              <Typography variant="body2" sx={{ color: 'text.secondary', width: 120, fontSize: '0.8rem' }}>
+                Source
+              </Typography>
+              <Typography variant="body2" sx={{ fontSize: '0.8rem', color: '#fff' }}>
+                {job.source.toUpperCase()}
+              </Typography>
+            </Box>
+          )}
+          {job.postedDate && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+              <Typography variant="body2" sx={{ color: 'text.secondary', width: 120, fontSize: '0.8rem' }}>
+                Posted / Indexed
+              </Typography>
+              <Typography variant="body2" sx={{ fontSize: '0.8rem', color: '#fff' }}>
+                {new Date(job.postedDate).toLocaleString()}
               </Typography>
             </Box>
           )}
           {job.appliedDate && (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Typography variant="body2" sx={{ color: 'text.secondary', width: 90, fontSize: '0.8rem' }}>
+              <Typography variant="body2" sx={{ color: 'text.secondary', width: 120, fontSize: '0.8rem' }}>
                 Applied
               </Typography>
               <Typography variant="body2" sx={{ fontSize: '0.8rem', color: '#fff' }}>
-                {job.appliedDate}
+                {new Date(job.appliedDate).toLocaleString()}
               </Typography>
             </Box>
           )}

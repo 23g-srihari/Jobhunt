@@ -1,7 +1,6 @@
-"""API endpoints for AI Job Matching, OpenRouter settings, and approved jobs."""
+"""API endpoints for AI Job Matching and OpenRouter configuration."""
 
 import time
-from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Annotated
 
@@ -18,42 +17,42 @@ from ...modules.matching.settings import (
 )
 from ...modules.resumes.service import ResumeStorageManager
 from ..schemas.matching import (
-    ApprovedJobDetailResponse,
-    ApprovedJobsListResponse,
     ConnectionTestRequest,
     ConnectionTestResponse,
-    JobAppliedUpdateRequest,
-    JobAppliedUpdateResponse,
     MatchingBatchResponse,
     MatchingStatusResponse,
     OpenRouterModelInfo,
     parse_openrouter_models,
-    row_to_approved_detail,
-    row_to_approved_summary,
 )
+from .approved_jobs import router as approved_jobs_router
 
 router = APIRouter(prefix="/api/matching", tags=["matching"])
+router.include_router(approved_jobs_router)
 
 _cached_models: tuple[float, list[OpenRouterModelInfo]] = (0.0, [])
 _MODELS_CACHE_TTL = 3600.0
 
 
 def get_settings_manager(request: Request) -> MatchingSettingsManager:
+    """Extract the matching settings manager from application state."""
     manager: MatchingSettingsManager = request.app.state.matching_settings_manager
     return manager
 
 
 def get_matching_engine(request: Request) -> JobMatchingBatchEngine:
+    """Extract the AI matching batch engine from application state."""
     engine: JobMatchingBatchEngine = request.app.state.matching_batch_engine
     return engine
 
 
 def get_resume_manager(request: Request) -> ResumeStorageManager:
+    """Extract the resume manager from application state."""
     manager: ResumeStorageManager = request.app.state.resume_manager
     return manager
 
 
 def get_repository(request: Request) -> JobHuntRepository:
+    """Extract the SQLite repository from application state."""
     repo: JobHuntRepository = request.app.state.repository
     return repo
 
@@ -66,6 +65,7 @@ RepoDep = Annotated[JobHuntRepository, Depends(get_repository)]
 
 @router.get("/settings", response_model=MatchingSettingsPublic)
 def get_matching_settings(manager: SettingsDep) -> MatchingSettingsPublic:
+    """Return non-sensitive AI matching settings and masked API key."""
     settings = manager.get_settings()
     masked = ""
     if settings.openrouter_api_key:
@@ -92,6 +92,7 @@ def update_matching_settings(
     manager: SettingsDep,
     engine: EngineDep,
 ) -> MatchingSettingsPublic:
+    """Persist AI matching settings updates."""
     if engine.is_running:
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
@@ -111,6 +112,7 @@ async def test_openrouter_connection(
     payload: ConnectionTestRequest,
     manager: SettingsDep,
 ) -> ConnectionTestResponse:
+    """Verify OpenRouter API key connectivity."""
     key_to_test = payload.api_key or manager.get_settings().openrouter_api_key
     if not key_to_test:
         return ConnectionTestResponse(
@@ -128,6 +130,7 @@ async def test_openrouter_connection(
 async def list_openrouter_models(
     refresh: bool = False,
 ) -> list[OpenRouterModelInfo]:
+    """Return cached or freshly fetched OpenRouter text models."""
     global _cached_models
     now = time.monotonic()
     if (
@@ -158,6 +161,7 @@ async def run_matching_batch(
     resumes: ResumeDep,
     limit: int | None = Query(default=None, ge=1, le=100),
 ) -> MatchingBatchResponse:
+    """Trigger an AI matching evaluation batch for pending enriched jobs."""
     if engine.is_running:
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
@@ -174,9 +178,7 @@ async def run_matching_batch(
             detail="Cannot start matching: OpenRouter API key not configured.",
         )
     selected_model = manager.get_settings().selected_model
-    if _cached_models[1] and not any(
-        m.id == selected_model for m in _cached_models[1]
-    ):
+    if _cached_models[1] and not any(m.id == selected_model for m in _cached_models[1]):
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail=(
@@ -205,6 +207,7 @@ async def run_matching_batch(
 
 @router.post("/stop", status_code=HTTPStatus.OK)
 def stop_matching_batch(engine: EngineDep) -> dict[str, str]:
+    """Request a graceful stop for the active AI matching batch."""
     engine.request_stop()
     return {"status": "STOPPING", "message": "Graceful stop requested for batch."}
 
@@ -216,6 +219,7 @@ def get_matching_status(
     resumes: ResumeDep,
     repo: RepoDep,
 ) -> MatchingStatusResponse:
+    """Return matching engine readiness and pending job count."""
     missing: list[str] = []
     has_resumes = bool(resumes.get_all_resumes())
     has_key = bool(manager.get_settings().openrouter_api_key)
@@ -226,9 +230,7 @@ def get_matching_status(
         missing.append("At least 1 markdown resume is required.")
     if not has_key:
         missing.append("OpenRouter API key is not configured.")
-    if _cached_models[1] and not any(
-        m.id == selected_model for m in _cached_models[1]
-    ):
+    if _cached_models[1] and not any(m.id == selected_model for m in _cached_models[1]):
         missing.append(
             f"Selected model '{selected_model}' is no longer available on OpenRouter. "
             "Please select an active model in Settings."
@@ -243,68 +245,4 @@ def get_matching_status(
         pending_jobs_count=pending_count,
         can_run=can_run,
         missing_requirements=missing,
-    )
-
-
-@router.get("/approved-jobs", response_model=ApprovedJobsListResponse)
-def list_approved_jobs(
-    repo: RepoDep,
-    limit: int = Query(default=50, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
-    min_score: int = Query(default=70, ge=0, le=100),
-    is_applied: bool | None = Query(default=None),
-    matched_slot: int | None = Query(default=None, ge=1, le=4),
-) -> ApprovedJobsListResponse:
-    rows = repo.get_approved_jobs(
-        limit=limit,
-        offset=offset,
-        applied_only=is_applied,
-        min_score=min_score,
-        matched_slot=matched_slot,
-    )
-    total_count = repo.count_approved_jobs(
-        applied_only=is_applied,
-        min_score=min_score,
-        matched_slot=matched_slot,
-    )
-    return ApprovedJobsListResponse(
-        total=total_count,
-        items=[row_to_approved_summary(r) for r in rows],
-    )
-
-
-@router.get("/approved-jobs/{job_id}", response_model=ApprovedJobDetailResponse)
-def get_approved_job_detail(
-    job_id: str,
-    repo: RepoDep,
-) -> ApprovedJobDetailResponse:
-    row = repo.get_approved_job(job_id)
-    if not row:
-        raise HTTPException(
-            status_code=HTTPStatus.NOT_FOUND,
-            detail=f"Approved job with ID '{job_id}' not found.",
-        )
-    return row_to_approved_detail(row)
-
-
-@router.patch(
-    "/approved-jobs/{job_id}/applied", response_model=JobAppliedUpdateResponse
-)
-def update_job_applied_status(
-    job_id: str,
-    update: JobAppliedUpdateRequest,
-    repo: RepoDep,
-) -> JobAppliedUpdateResponse:
-    row = repo.get_approved_job(job_id)
-    if not row:
-        raise HTTPException(
-            status_code=HTTPStatus.NOT_FOUND,
-            detail=f"Approved job with ID '{job_id}' not found.",
-        )
-    applied_at = datetime.now(UTC).isoformat() if update.is_applied else None
-    repo.toggle_job_applied(job_id, update.is_applied)
-    return JobAppliedUpdateResponse(
-        job_id=job_id,
-        is_applied=update.is_applied,
-        applied_at=applied_at,
     )

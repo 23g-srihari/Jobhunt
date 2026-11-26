@@ -17,7 +17,7 @@ export const JobCardList = ({ job, onMenuOpen }: JobCardListProps) => {
 
   return (
     <Paper
-      onClick={() => navigate(`/job-description?id=${job.id}`)}
+      onClick={() => navigate(`/job-description?id=${encodeURIComponent(job.id)}`)}
       sx={{
         p: 2,
         borderRadius: 2.5,

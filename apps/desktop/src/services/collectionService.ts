@@ -33,6 +33,13 @@ export interface PatchUpgradeResponse {
   message: string;
 }
 
+export interface LogEventItem {
+  timestamp: string;
+  level: string;
+  source: string;
+  message: string;
+}
+
 export const collectionService = {
   async getSourcesStatus(): Promise<SourcesQuarantineStatusResponse> {
     return apiRequest<SourcesQuarantineStatusResponse>('/collect/sources/status');
@@ -47,5 +54,11 @@ export const collectionService = {
       }),
       timeout: 120000,
     });
+  },
+
+  async getRecentLogs(limit = 25, source?: string): Promise<LogEventItem[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (source) params.set('source', source);
+    return apiRequest<LogEventItem[]>(`/logs?${params.toString()}`);
   },
 };

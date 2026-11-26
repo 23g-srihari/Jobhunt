@@ -6,18 +6,9 @@ export type JobStatus =
   | 'GHOSTED'
   | 'REJECTED';
 
-export type CompanyTier = 0 | 1 | 2 | 3 | 4 | 5;
-
 export type ReferralRelationship = 'direct' | '1st-degree' | '2nd-degree' | 'alumni' | 'recruiter';
 
 export type ReferralStatus = 'available' | 'requested' | 'connected' | 'no-response' | 'declined' | 'accepted' | 'pending';
-
-export interface CompanyConfig {
-  tier: CompanyTier;
-  label: string;
-  color: string;
-  matchThreshold: number;
-}
 
 export interface StatusConfig {
   label: string;
@@ -41,6 +32,12 @@ export interface Referral {
   notes?: string;
 }
 
+export interface InterviewRoundItem {
+  round_number: number;
+  round_name: string;
+  focus_areas: string;
+}
+
 export interface InterviewPrepKit {
   company_insight: string;
   top_questions: string[];
@@ -53,20 +50,28 @@ export interface Job {
   title: string;
   company: string;
   location?: string;
+  isRemote?: boolean;
   matchScore: number;
   match_score?: number;
   accuracyScore?: number;
-  tier?: CompanyTier;
   status: JobStatus;
   sourceUrl?: string;
+  directJobLink?: string;
   salary?: string;
   postedDate?: string;
   appliedDate?: string;
   createdAt?: string;
+  collectedAt?: string;
   description?: string;
   jdRawText?: string;
+  matchRationale?: string;
+  matchedResumeSlot?: number;
+  matchedResumeName?: string;
+  experienceRequiredRange?: string;
   requiredSkills?: string[];
   preferredSkills?: string[];
+  interviewPrepTopics?: string[];
+  interviewRounds?: InterviewRoundItem[];
   notes?: string;
   referral_pitch?: string;
   prep_kit?: InterviewPrepKit;

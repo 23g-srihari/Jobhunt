@@ -37,15 +37,7 @@ class CandidateProfileUpdate(BaseModel):
     model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
 
     full_name: str = ""
-    headline: str = ""
-    email: str = ""
-    phone: str = ""
-    location: str = ""
     avatar_url: str = ""
-    linkedin_url: str = ""
-    github_url: str = ""
-    portfolio_url: str = ""
-    leetcode_url: str = ""
     experiences: list[ExperienceItem] = Field(default_factory=list)
     education: list[EducationItem] = Field(default_factory=list)
 

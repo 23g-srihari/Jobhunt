@@ -8,6 +8,7 @@ interface ReferralsTabProps {
   job: Job;
   referrals: Referral[];
   selectedReferral: Referral | null;
+  candidateName?: string;
   onSelectReferral?: (referral: Referral | null) => void;
   onUpdateReferralStatus?: (referralId: string, status: Referral['status']) => void;
   onAction?: (referral: Referral, action: 'linkedin' | 'email') => void;
@@ -17,18 +18,22 @@ export const ReferralsTab = ({
   job,
   referrals,
   selectedReferral,
+  candidateName,
 }: ReferralsTabProps) => {
   const sortedReferrals = [...referrals].sort((a, b) => a.priority - b.priority);
   const activeReferral = selectedReferral || sortedReferrals[0] || null;
 
   const [copied, setCopied] = useState(false);
 
-  const contactName = activeReferral ? activeReferral.name : `${job.company} Team Lead`;
-  const roleName = activeReferral?.jobTitle || activeReferral?.role || 'Team Lead';
-  const skillsList = job.requiredSkills?.slice(0, 3).join(', ') || 'distributed systems and core architecture';
+  const contactName = activeReferral ? activeReferral.name : `${job.company} Hiring Team`;
+  const skillsList = job.requiredSkills?.slice(0, 3).join(', ') || 'distributed systems and software engineering';
+  const signOffName = candidateName?.trim() || 'Candidate';
 
   const getMessageContent = () => {
-    return `Hi ${contactName},\n\nI hope you're having a productive week. I noticed your role as ${roleName} at ${job.company}. I am currently pursuing the ${job.title} opening and believe my technical experience in ${skillsList} aligns strongly with your team's objectives.\n\nWould you be open to providing an internal referral for this position? Job URL: ${job.sourceUrl || 'Careers Portal'}.\n\nI would greatly appreciate any guidance you might have regarding the interview process.\n\nBest regards,\nAlex Chen`;
+    if (job.referral_pitch && job.referral_pitch.trim().length > 0) {
+      return job.referral_pitch;
+    }
+    return `Hi ${contactName},\n\nI am reaching out regarding the ${job.title} role at ${job.company}. My background in ${skillsList} aligns closely with the position.\n\nIf you are open to referring or connecting me with the hiring team, I would greatly appreciate it. Posting: ${job.sourceUrl || 'Careers Portal'}\n\nBest regards,\n${signOffName}`;
   };
 
   const handleCopyMessage = () => {
@@ -39,7 +44,6 @@ export const ReferralsTab = ({
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-      {/* REFERRAL OUTREACH MESSAGE GENERATOR */}
       <Paper
         sx={{
           p: 3,
@@ -53,13 +57,13 @@ export const ReferralsTab = ({
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
             <AutoAwesomeIcon sx={{ color: '#FF4D00', fontSize: 20 }} />
             <Typography sx={{ fontFamily: "'Chakra Petch', sans-serif", fontWeight: 800, fontSize: '0.95rem', letterSpacing: '0.05em', color: '#fff' }}>
-              REFERRAL OUTREACH MESSAGE COMPOSER
+              OUTREACH PITCH COMPOSER
             </Typography>
           </Box>
         </Box>
 
         <Typography variant="caption" sx={{ color: '#888', display: 'block', mb: 1.5, fontFamily: "'JetBrains Mono', monospace" }}>
-          TARGET RECIPIENT: <b style={{ color: '#fff' }}>{contactName}</b> ({job.company} Team)
+          TARGET RECIPIENT: <b style={{ color: '#fff' }}>{contactName}</b> ({job.company})
         </Typography>
 
         <TextField
@@ -97,7 +101,7 @@ export const ReferralsTab = ({
               '&:hover': { bgcolor: copied ? '#22C55E' : '#fff' },
             }}
           >
-            {copied ? 'COPIED TO CLIPBOARD!' : 'COPY REFERRAL MESSAGE'}
+            {copied ? 'COPIED TO CLIPBOARD!' : 'COPY OUTREACH PITCH'}
           </Button>
         </Box>
       </Paper>

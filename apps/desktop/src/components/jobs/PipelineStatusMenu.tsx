@@ -80,7 +80,7 @@ export const PipelineStatusMenu = ({
       <Box sx={{ px: 1, py: 0.5, mt: 0.5, borderTop: '1px solid #262626' }}>
         <MenuItem
           onClick={() => {
-            if (selectedJob) navigate(`/job-description?id=${selectedJob.id}`);
+            if (selectedJob) navigate(`/job-description?id=${encodeURIComponent(selectedJob.id)}`);
             onClose();
           }}
           sx={{

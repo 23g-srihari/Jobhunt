@@ -1,4 +1,5 @@
 import { apiRequest } from './client';
+import { InterviewRoundItem, Job, JobStatus } from '@/types/job';
 
 export interface MatchingSettings {
   masked_api_key: string;
@@ -37,6 +38,150 @@ export interface OpenRouterModelItem {
   is_free: boolean;
 }
 
+export interface ApprovedJobSummaryItem {
+  job_id: string;
+  source: string;
+  role: string;
+  company: string;
+  location: string;
+  job_link: string;
+  direct_job_link?: string | null;
+  date_posted?: string | null;
+  is_remote: boolean;
+  matched_slot: number;
+  matched_name: string;
+  score: number;
+  rationale: string;
+  salary_estimate: string;
+  pipeline_stage: string;
+  is_applied: boolean;
+  applied_at?: string | null;
+  created_at: string;
+}
+
+export interface ApprovedJobsListResponse {
+  total_count: number;
+  jobs: ApprovedJobSummaryItem[];
+}
+
+export interface ApprovedJobDetailItem {
+  job_id: string;
+  source: string;
+  role: string;
+  company: string;
+  location: string;
+  job_link: string;
+  direct_job_link?: string | null;
+  date_posted?: string | null;
+  description?: string | null;
+  is_remote: boolean;
+  collected_at: string;
+  matched_resume_slot: number;
+  matched_name: string;
+  score: number;
+  experience_required_range: string;
+  match_rationale: string;
+  top_matching_skills: string[];
+  critical_gaps: string[];
+  salary_estimate: string;
+  interview_prep_topics: string[];
+  interview_rounds: InterviewRoundItem[];
+  referral_message: string;
+  all_scores: unknown[];
+  pipeline_stage: string;
+  user_notes: string;
+  is_applied: boolean;
+  applied_at?: string | null;
+  created_at: string;
+}
+
+export interface JobStageUpdateResponse {
+  job_id: string;
+  pipeline_stage: JobStatus;
+  is_applied: boolean;
+  applied_at?: string | null;
+  message: string;
+}
+
+export interface JobNotesUpdateResponse {
+  job_id: string;
+  user_notes: string;
+  message: string;
+}
+
+const VALID_JOB_STATUSES: ReadonlySet<string> = new Set([
+  'TAILORED',
+  'APPLIED',
+  'SCREENING',
+  'TECHNICAL',
+  'GHOSTED',
+  'REJECTED',
+]);
+
+export function normalizeJobStatus(stage?: string | null, isApplied = false): JobStatus {
+  const upper = (stage || '').trim().toUpperCase();
+  if (VALID_JOB_STATUSES.has(upper)) {
+    return upper as JobStatus;
+  }
+  return isApplied ? 'APPLIED' : 'TAILORED';
+}
+
+export function mapSummaryToJob(item: ApprovedJobSummaryItem): Job {
+  return {
+    id: item.job_id,
+    title: item.role,
+    company: item.company || 'Unknown Company',
+    location: item.location || (item.is_remote ? 'Remote' : 'Not specified'),
+    isRemote: item.is_remote,
+    matchScore: item.score,
+    status: normalizeJobStatus(item.pipeline_stage, item.is_applied),
+    sourceUrl: item.direct_job_link || item.job_link,
+    directJobLink: item.direct_job_link || undefined,
+    salary: item.salary_estimate,
+    postedDate: item.date_posted || item.created_at,
+    appliedDate: item.applied_at || undefined,
+    createdAt: item.created_at,
+    matchRationale: item.rationale,
+    matchedResumeSlot: item.matched_slot,
+    matchedResumeName: item.matched_name,
+    source: item.source,
+    referrals: [],
+  };
+}
+
+export function mapDetailToJob(item: ApprovedJobDetailItem): Job {
+  return {
+    id: item.job_id,
+    title: item.role,
+    company: item.company || 'Unknown Company',
+    location: item.location || (item.is_remote ? 'Remote' : 'Not specified'),
+    isRemote: item.is_remote,
+    matchScore: item.score,
+    status: normalizeJobStatus(item.pipeline_stage, item.is_applied),
+    sourceUrl: item.direct_job_link || item.job_link,
+    directJobLink: item.direct_job_link || undefined,
+    salary: item.salary_estimate,
+    postedDate: item.date_posted || item.created_at,
+    appliedDate: item.applied_at || undefined,
+    createdAt: item.created_at,
+    collectedAt: item.collected_at,
+    description: item.description || '',
+    jdRawText: item.description || '',
+    matchRationale: item.match_rationale,
+    matchedResumeSlot: item.matched_resume_slot,
+    matchedResumeName: item.matched_name,
+    experienceRequiredRange: item.experience_required_range,
+    requiredSkills: item.top_matching_skills,
+    preferredSkills: item.critical_gaps,
+    interviewPrepTopics: item.interview_prep_topics,
+    interviewRounds: item.interview_rounds,
+    notes: item.user_notes || '',
+    referral_pitch: item.referral_message || '',
+    source: item.source,
+    referrals: [],
+  };
+}
+
 export const matchingService = {
   async getSettings(): Promise<MatchingSettings> {
     return apiRequest<MatchingSettings>('/matching/settings');
@@ -70,5 +215,47 @@ export const matchingService = {
 
   listModels(refresh = false): Promise<OpenRouterModelItem[]> {
     return this.getAvailableModels(refresh);
+  },
+
+  async getApprovedJobs(params: {
+    limit?: number;
+    offset?: number;
+    min_score?: number;
+    pipeline_stage?: JobStatus;
+    matched_slot?: number;
+  } = {}): Promise<ApprovedJobsListResponse> {
+    const query = new URLSearchParams();
+    query.set('limit', String(params.limit ?? 200));
+    query.set('offset', String(params.offset ?? 0));
+    query.set('min_score', String(params.min_score ?? 0));
+    if (params.pipeline_stage) query.set('pipeline_stage', params.pipeline_stage);
+    if (params.matched_slot !== undefined) query.set('matched_slot', String(params.matched_slot));
+    return apiRequest<ApprovedJobsListResponse>(`/matching/approved-jobs?${query.toString()}`);
+  },
+
+  async getApprovedJobDetail(jobId: string): Promise<ApprovedJobDetailItem> {
+    return apiRequest<ApprovedJobDetailItem>(
+      `/matching/approved-jobs/${encodeURIComponent(jobId)}`
+    );
+  },
+
+  async updateJobStage(jobId: string, stage: JobStatus): Promise<JobStageUpdateResponse> {
+    return apiRequest<JobStageUpdateResponse>(
+      `/matching/approved-jobs/${encodeURIComponent(jobId)}/stage`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ stage }),
+      }
+    );
+  },
+
+  async updateJobNotes(jobId: string, notes: string): Promise<JobNotesUpdateResponse> {
+    return apiRequest<JobNotesUpdateResponse>(
+      `/matching/approved-jobs/${encodeURIComponent(jobId)}/notes`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ notes }),
+      }
+    );
   },
 };

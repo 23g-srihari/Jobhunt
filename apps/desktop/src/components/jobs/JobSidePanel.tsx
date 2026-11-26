@@ -15,7 +15,9 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { Job, JobStatus } from '@/types/job';
-import { getTierColor, getScoreColor } from '@/constants/jobs';
+import { getScoreColor } from '@/constants/jobs';
+
+const ACCENT_COLOR = '#FF4D00';
 
 interface JobSidePanelProps {
   jobs: Job[];
@@ -76,7 +78,6 @@ export const JobSidePanel: React.FC<JobSidePanelProps> = ({
     }
   };
 
-  const tierColor = getTierColor(activeJob.tier);
   const activeJobDate = activeJob.appliedDate || activeJob.postedDate || activeJob.createdAt;
   const formattedActiveDateTime = formatDateTime(activeJobDate);
 
@@ -151,7 +152,7 @@ export const JobSidePanel: React.FC<JobSidePanelProps> = ({
                   color: '#fff',
                   '& fieldset': { borderColor: 'rgba(255,255,255,0.08)' },
                   '&:hover fieldset': { borderColor: 'rgba(255,255,255,0.2)' },
-                  '&.Mui-focused fieldset': { borderColor: tierColor },
+                  '&.Mui-focused fieldset': { borderColor: ACCENT_COLOR },
                 },
               }}
             />
@@ -166,7 +167,7 @@ export const JobSidePanel: React.FC<JobSidePanelProps> = ({
           <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, mb: 2.5 }}>
             {formattedActiveDateTime && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
-                <CalendarTodayIcon sx={{ fontSize: 12, color: tierColor }} />
+                <CalendarTodayIcon sx={{ fontSize: 12, color: ACCENT_COLOR }} />
                 <Typography sx={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.75)', fontWeight: 600, fontFamily: "'JetBrains Mono', monospace" }}>
                   {formattedActiveDateTime}
                 </Typography>
@@ -245,9 +246,9 @@ export const JobSidePanel: React.FC<JobSidePanelProps> = ({
                     onClick={() => setActiveJobId(job.id)}
                     sx={{
                       p: 1.5,
-                      bgcolor: isSelected ? alpha(tierColor, 0.12) : 'rgba(255,255,255,0.02)',
+                      bgcolor: isSelected ? alpha(ACCENT_COLOR, 0.12) : 'rgba(255,255,255,0.02)',
                       border: '1px solid',
-                      borderColor: isSelected ? tierColor : 'rgba(255,255,255,0.08)',
+                      borderColor: isSelected ? ACCENT_COLOR : 'rgba(255,255,255,0.08)',
                       borderRadius: 1.5,
                       cursor: 'pointer',
                       minWidth: 190,
@@ -256,8 +257,8 @@ export const JobSidePanel: React.FC<JobSidePanelProps> = ({
                       position: 'relative',
                       transition: 'all 0.2s',
                       '&:hover': {
-                        borderColor: isSelected ? tierColor : 'rgba(255,255,255,0.25)',
-                        bgcolor: isSelected ? alpha(tierColor, 0.16) : 'rgba(255,255,255,0.05)',
+                        borderColor: isSelected ? ACCENT_COLOR : 'rgba(255,255,255,0.25)',
+                        bgcolor: isSelected ? alpha(ACCENT_COLOR, 0.16) : 'rgba(255,255,255,0.05)',
                       },
                     }}
                   >

@@ -58,7 +58,7 @@ export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps)
     <Box
       sx={{
         display: 'flex',
-        alignItems: 'flex-start',
+        alignItems: 'center',
         gap: 3,
         mb: 4,
         p: 4,
@@ -189,18 +189,6 @@ export default function ProfileHeader({ profile, onUpdate }: ProfileHeaderProps)
               }}
             />
           </Box>
-        )}
-
-        {profile.headline && (
-          <Typography variant="body1" sx={{ color: 'primary.main', fontWeight: 600, mb: 0.5 }}>
-            {profile.headline}
-          </Typography>
-        )}
-
-        {profile.location && (
-          <Typography variant="body2" sx={{ color: 'text.secondary', letterSpacing: '0.05em' }}>
-            {profile.location}
-          </Typography>
         )}
       </Box>
     </Box>

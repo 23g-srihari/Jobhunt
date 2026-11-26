@@ -96,15 +96,7 @@ export default function ProfilePage() {
           loadedCandidate = {
             ...loadedCandidate,
             fullName: val.full_name || '',
-            headline: val.headline || '',
-            email: val.email || '',
-            phone: val.phone || '',
-            location: val.location || '',
             avatarUrl: val.avatar_url || '',
-            linkedInUrl: val.linkedin_url || '',
-            githubUrl: val.github_url || '',
-            portfolioUrl: val.portfolio_url || '',
-            leetcodeUrl: val.leetcode_url || '',
             experiences: toFrontendExperiences(val.experiences || []),
             education: toFrontendEducation(val.education || []),
           };
@@ -218,27 +210,17 @@ export default function ProfilePage() {
       if (rawMarkdown.trim()) {
         try {
           const saved = await resumeService.saveResumeJson(slot, customName, rawMarkdown, yearsOfExperience);
+          const mapped = toFrontendResumeSlot(slot, saved);
           setProfile((prev) => ({
             ...prev,
-            resumes: prev.resumes.map((r) =>
-              r.slot === slot
-                ? {
-                    ...r,
-                    ...updated,
-                    fileName: saved.file_name,
-                    fileSize: saved.char_count,
-                    rawMarkdown: saved.raw_markdown,
-                    updatedAt: saved.updated_at,
-                    isConfigured: true,
-                  }
-                : r
-            ),
+            resumes: prev.resumes.map((r) => (r.slot === slot ? mapped : r)),
           }));
-          setFeedback({ message: `Resume Slot ${slot} saved`, severity: 'success' });
+          setFeedback({ message: `Saved ${customName} to slot ${slot}`, severity: 'success' });
           return;
         } catch (err) {
-          console.error('Failed to save resume slot:', err);
+          console.error('Failed to save resume:', err);
           setFeedback({ message: 'Failed to save resume', severity: 'error' });
+          return;
         }
       }
 

@@ -52,15 +52,7 @@ CREATE TABLE IF NOT EXISTS resumes (
 CREATE TABLE IF NOT EXISTS user_profile (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     full_name TEXT NOT NULL DEFAULT '',
-    headline TEXT NOT NULL DEFAULT '',
-    email TEXT NOT NULL DEFAULT '',
-    phone TEXT NOT NULL DEFAULT '',
-    location TEXT NOT NULL DEFAULT '',
     avatar_url TEXT NOT NULL DEFAULT '',
-    linkedin_url TEXT NOT NULL DEFAULT '',
-    github_url TEXT NOT NULL DEFAULT '',
-    portfolio_url TEXT NOT NULL DEFAULT '',
-    leetcode_url TEXT NOT NULL DEFAULT '',
     experiences_json TEXT NOT NULL DEFAULT '[]',
     education_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
@@ -90,6 +82,8 @@ CREATE TABLE IF NOT EXISTS ai_approved_jobs (
     interview_rounds_json TEXT NOT NULL DEFAULT '[]',
     referral_message TEXT NOT NULL DEFAULT '',
     all_scores_json TEXT NOT NULL,
+    pipeline_stage TEXT NOT NULL DEFAULT 'TAILORED',
+    user_notes TEXT NOT NULL DEFAULT '',
     is_applied INTEGER DEFAULT 0,
     applied_at TEXT,
     created_at TEXT NOT NULL
@@ -107,7 +101,30 @@ CREATE INDEX IF NOT EXISTS idx_approved_match_score
     ON ai_approved_jobs(match_score DESC);
 CREATE INDEX IF NOT EXISTS idx_approved_created_at
     ON ai_approved_jobs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_approved_pipeline_stage
+    ON ai_approved_jobs(pipeline_stage);
 """
+
+_OBSOLETE_PROFILE_COLS = (
+    "headline",
+    "email",
+    "phone",
+    "location",
+    "linkedin_url",
+    "github_url",
+    "portfolio_url",
+    "leetcode_url",
+)
+
+
+def _drop_obsolete_profile_columns(conn: sqlite3.Connection) -> None:
+    """Remove unused legacy identity columns from user_profile if present."""
+    profile_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(user_profile)").fetchall()
+    }
+    for col in _OBSOLETE_PROFILE_COLS:
+        if col in profile_cols:
+            conn.execute(f"ALTER TABLE user_profile DROP COLUMN {col}")
 
 
 def _migrate_columns_if_missing(conn: sqlite3.Connection) -> None:
@@ -145,12 +162,20 @@ def _migrate_columns_if_missing(conn: sqlite3.Connection) -> None:
         ("interview_prep_topics", "TEXT NOT NULL DEFAULT '[]'"),
         ("interview_rounds_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("referral_message", "TEXT NOT NULL DEFAULT ''"),
+        ("pipeline_stage", "TEXT NOT NULL DEFAULT 'TAILORED'"),
+        ("user_notes", "TEXT NOT NULL DEFAULT ''"),
     ]
     for col_name, col_def in migrations:
         if col_name not in app_cols:
             conn.execute(
                 f"ALTER TABLE ai_approved_jobs ADD COLUMN {col_name} {col_def}"
             )
+    if "pipeline_stage" not in app_cols:
+        conn.execute(
+            "UPDATE ai_approved_jobs SET pipeline_stage = 'APPLIED' "
+            "WHERE is_applied = 1 AND pipeline_stage = 'TAILORED'"
+        )
+    _drop_obsolete_profile_columns(conn)
 
 
 def init_database(db_path: Path | str) -> None:
