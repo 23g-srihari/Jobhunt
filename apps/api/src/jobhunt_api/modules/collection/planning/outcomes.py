@@ -27,6 +27,7 @@ class SourceRunSummary:
     found: int
     elapsed_seconds: float
     errors: tuple[str, ...]
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

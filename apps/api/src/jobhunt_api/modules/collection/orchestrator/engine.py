@@ -15,20 +15,23 @@ from ..planning.models import CollectionMode
 from ..runners import EnrichmentRunReport, JobDescriptionEnricher
 from ..scheduler import BoundedCollectionScheduler, SchedulerAction
 from .models import (
+    BlackoutBlockedError,
     ConfigurationLimitExceededError,
     CrawlRunOutcome,
     NoActiveBatchesError,
     NoResumesConfiguredError,
     OrchestratorBusyError,
     OrchestratorComponents,
-    OrchestratorRunStatus,
     SchedulerControlResponse,
 )
 from .validators import (
+    build_crawl_outcome,
     collect_unit_log_entries,
     create_default_enricher,
     ensure_aware,
     ensure_not_in_blackout,
+    format_diagnostic_error,
+    format_sweep_start_message,
     to_search_profile,
     validate_pipeline_preconditions,
 )
@@ -91,17 +94,14 @@ class MasterCollectionOrchestrator:
         return self._enricher
 
     def _now(self) -> datetime:
-        """Return current timezone-aware timestamp respecting injected clock."""
         return ensure_aware(self._clock())
 
     def _require_valid_preconditions(self) -> tuple[SearchProfile, ...]:
-        """Validate 1-4 resumes and 1-5 active target roles."""
         return validate_pipeline_preconditions(
             self._resume_manager, self._profile_service
         )
 
     def _should_halt_pipeline(self) -> bool:
-        """Return True when aborted or preconditions drop out of valid bounds."""
         if self._stop_event.is_set():
             return True
         try:
@@ -111,7 +111,6 @@ class MasterCollectionOrchestrator:
         return False
 
     def _abort_if_invalid_mid_sweep(self, phase: str) -> None:
-        """Emit error, halt active scheduler, and raise if violated mid-run."""
         try:
             self._require_valid_preconditions()
         except PRECONDITION_ERRORS as exc:
@@ -153,7 +152,8 @@ class MasterCollectionOrchestrator:
             if callable(run_batch_fn):
                 await run_batch_fn()
         except Exception as exc:
-            self._emit("ERROR", "ORCHESTRATOR", f"Automated AI matching error: {exc}")
+            err = format_diagnostic_error(exc)
+            self._emit("ERROR", "ORCHESTRATOR", f"Automated AI matching error: {err}")
 
     async def run_collection(
         self, *, ignore_blackout: bool = False, results_wanted: int = 20
@@ -175,6 +175,13 @@ class MasterCollectionOrchestrator:
                     results_wanted=results_wanted,
                     start_ts=start_ts,
                 )
+            except (BlackoutBlockedError, *PRECONDITION_ERRORS) as exc:
+                self._emit("WARNING", "ORCHESTRATOR", f"Sweep {run_id} blocked: {exc}")
+                raise
+            except Exception as exc:
+                err = format_diagnostic_error(exc)
+                self._emit("ERROR", "ORCHESTRATOR", f"Sweep {run_id} failed: {err}")
+                raise
             finally:
                 self._is_running = False
 
@@ -186,11 +193,9 @@ class MasterCollectionOrchestrator:
         results_wanted: int,
         start_ts: float,
     ) -> CrawlRunOutcome:
-        """Internal non-blocking execution pipeline for a sweep."""
         if not ignore_blackout:
             ensure_not_in_blackout(self._now())
         profiles = self._require_valid_preconditions()
-        self._emit("INFO", "ORCHESTRATOR", f"Starting crawl sweep {run_id}...")
         purged_jobs, purged_logs = self._repo.purge_records_older_than(days=20)
         if purged_jobs > 0 or purged_logs > 0:
             self._emit(
@@ -201,6 +206,10 @@ class MasterCollectionOrchestrator:
         planner = CollectionPlanner(self._state_store, clock=self._clock)
         planner.synchronize_retirements(profiles)
         plan = planner.plan(profiles)
+        start_msg = format_sweep_start_message(
+            run_id, len(profiles), plan, results_wanted
+        )
+        self._emit("INFO", "ORCHESTRATOR", start_msg)
         was_bootstrap = any(u.mode == CollectionMode.BOOTSTRAP for u in plan.units)
         service = PlannedCollectionService(
             collectors=self._collectors,
@@ -219,32 +228,22 @@ class MasterCollectionOrchestrator:
         self._abort_if_invalid_mid_sweep("sweep")
         saved_count = self._repo.save_jobs(result.jobs)
         duration = round(time.monotonic() - start_ts, 2)
-        message = (
-            f"Sweep {run_id} finished in {duration}s: {result.total_raw} raw, "
-            f"{saved_count} unique saved, {result.duplicate_count} duplicates skipped."
+        halted = self._stop_event.is_set() and (
+            len(result.unit_outcomes) < len(plan.units)
         )
-        self._emit("INFO", "ORCHESTRATOR", message)
-        if was_bootstrap and self.is_bootstrap_complete:
+        outcome = build_crawl_outcome(
+            run_id, result, saved_count, (purged_jobs, duration), halted=halted
+        )
+        self._emit("WARNING" if halted else "INFO", "ORCHESTRATOR", outcome.message)
+        if not halted and was_bootstrap and self.is_bootstrap_complete:
             self._emit(
                 "INFO",
                 "ORCHESTRATOR",
-                "Bootstrap crawl completed successfully. "
-                "Autonomous incremental daily schedule is ready to start.",
+                "Bootstrap crawl completed cleanly; incremental daily schedule ready.",
             )
-        return CrawlRunOutcome(
-            status=OrchestratorRunStatus.COMPLETED,
-            run_id=run_id,
-            batches_crawled=len(plan.units),
-            raw_jobs_found=result.total_raw,
-            unique_jobs_saved=saved_count,
-            duplicate_jobs_skipped=result.duplicate_count,
-            purged_old_records=purged_jobs,
-            duration_seconds=duration,
-            message=message,
-        )
+        return outcome
 
     def _emit(self, level: str, source: str, message: str) -> None:
-        """Emit event simultaneously to live stream and SQLite log table."""
         self._broadcaster.publish(
             LogEvent(
                 timestamp=self._now().astimezone(UTC),
@@ -273,7 +272,6 @@ class MasterCollectionOrchestrator:
             return status.model_copy(
                 update={"message": "Scheduler is already running."}
             )
-
         self._stop_event.clear()
         self._scheduler_task = asyncio.create_task(self._scheduler_loop())
         status = self.get_scheduler_status()
@@ -293,20 +291,17 @@ class MasterCollectionOrchestrator:
             self._matching_engine, "is_running", False
         ):
             stop_matching()
-
         if self._scheduler_task is not None and not self._scheduler_task.done():
             self._scheduler_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._scheduler_task
             self._scheduler_task = None
-
         self._scheduler.mark_failed()
         if was_active:
             self._emit("INFO", "SCHEDULER", "Background daily crawl scheduler stopped.")
         return self.get_scheduler_status()
 
     async def _scheduler_loop(self) -> None:
-        """Evaluation loop waking at each slot or checking every minute."""
         last_idle_reason: str | None = None
         try:
             while not self._stop_event.is_set():
@@ -316,11 +311,16 @@ class MasterCollectionOrchestrator:
                     SchedulerAction.CATCHUP_RUN,
                 ):
                     last_idle_reason = None
-                    await self._run_slot_pipeline(decision.slot_id or "unknown-slot")
+                    slot_id = decision.slot_id or "unknown-slot"
+                    self._emit(
+                        "INFO",
+                        "SCHEDULER",
+                        f"Running slot {slot_id} ({decision.action.value}).",
+                    )
+                    await self._run_slot_pipeline(slot_id)
                 elif decision.reason != last_idle_reason:
                     last_idle_reason = decision.reason
                     self._emit("INFO", "SCHEDULER", decision.reason)
-
                 if self._stop_event.is_set():
                     break
                 sleep_time = min(max(5.0, decision.wait_seconds), 60.0)
@@ -329,7 +329,6 @@ class MasterCollectionOrchestrator:
             pass
 
     async def _run_slot_pipeline(self, slot_id: str) -> None:
-        """Run collect -> enrich -> match sequence enforcing live preconditions."""
         try:
             await self.run_collection()
             self._scheduler.mark_completed(slot_id)
@@ -337,10 +336,12 @@ class MasterCollectionOrchestrator:
                 await self.run_enrichment(enforce_preconditions=True)
             if not self._should_halt_pipeline():
                 await self.run_matching(enforce_preconditions=True)
+            self._emit("INFO", "SCHEDULER", f"Slot {slot_id} finished.")
         except PRECONDITION_ERRORS as exc:
             self._emit("ERROR", "SCHEDULER", f"Scheduler stopped: {exc}")
             self._stop_event.set()
             self._scheduler.mark_failed()
         except Exception as exc:
-            self._emit("ERROR", "SCHEDULER", f"Slot run failed: {exc}")
+            err = format_diagnostic_error(exc)
+            self._emit("ERROR", "SCHEDULER", f"Slot {slot_id} failed: {err}")
             self._scheduler.mark_failed()

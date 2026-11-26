@@ -71,6 +71,7 @@ class JobDescriptionEnricher:
         start_ts = self._clock_fn()
         counts = {"checked": 0, "enriched": 0, "unavailable": 0, "failed": 0}
         seen_job_ids: set[str] = set()
+        stopped_early = False
 
         while not (should_stop and should_stop()):
             remaining = (limit - counts["checked"]) if limit is not None else batch_size
@@ -85,20 +86,43 @@ class JobDescriptionEnricher:
                 break
             for job in batch:
                 if should_stop and should_stop():
+                    stopped_early = True
                     break
                 seen_job_ids.add(str(job["job_id"]))
                 if counts["checked"] > 0 and not self._wait_with_stop(should_stop):
+                    stopped_early = True
                     break
                 outcome = self._enrich_single_job(job)
                 counts["checked"] += 1
                 counts[outcome] += 1
+            if stopped_early:
+                break
 
-        return EnrichmentRunReport(
+        if should_stop and should_stop() and counts["checked"] > 0:
+            stopped_early = True
+
+        report = EnrichmentRunReport(
             total_checked=counts["checked"],
             enriched_count=counts["enriched"],
             unavailable_count=counts["unavailable"],
             failed_count=counts["failed"],
             duration_seconds=round(self._clock_fn() - start_ts, 2),
+        )
+        self._emit_summary(report, stopped_early=stopped_early)
+        return report
+
+    def _emit_summary(
+        self, report: EnrichmentRunReport, *, stopped_early: bool = False
+    ) -> None:
+        if report.total_checked == 0:
+            return
+        lvl = "WARNING" if report.failed_count > 0 or stopped_early else "INFO"
+        stop_note = ", interrupted early" if stopped_early else ""
+        self._emit_log(
+            lvl,
+            f"Enriched pass summary ({report.duration_seconds}s{stop_note}): "
+            f"{report.total_checked} checked ({report.enriched_count} enriched, "
+            f"{report.unavailable_count} unavailable, {report.failed_count} failed).",
         )
 
     def _wait_with_stop(self, should_stop: Callable[[], bool] | None) -> bool:
@@ -122,6 +146,7 @@ class JobDescriptionEnricher:
         source_str = str(job["source"])
         job_link = str(job["job_link"])
         role = str(job.get("role", "Unknown Role"))
+        company = str(job.get("company") or "Unknown Company")
 
         try:
             source = JobSourceName(source_str)
@@ -132,20 +157,28 @@ class JobDescriptionEnricher:
                 )
                 self._emit_log(
                     "INFO",
-                    f"Enriched {source.display_name} job '{role}' "
-                    f"({len(description)} chars).",
+                    f"Enriched {source.display_name} '{role}' @ {company} "
+                    f"({len(description)} chars, {job_id}).",
                 )
                 return "enriched"
 
             self._repo.update_job_description(job_id, None, status="UNAVAILABLE")
             self._emit_log(
                 "WARNING",
-                f"Job '{role}' expired or unavailable. Marked UNAVAILABLE.",
+                f"{source.display_name} job '{role}' @ {company} ({job_id}) "
+                f"expired or empty; marked UNAVAILABLE | URL: {job_link}",
             )
             return "unavailable"
         except Exception as exc:
             self._repo.update_job_description(job_id, None, status="FAILED")
-            self._emit_log("ERROR", f"Enrichment error for job '{role}': {exc}")
+            detail = " ".join(str(exc).split())
+            if len(detail) > 240:
+                detail = f"{detail[:237]}..."
+            self._emit_log(
+                "ERROR",
+                f"Enrichment failed on {source_str.upper()} for '{role}' @ {company} "
+                f"({job_id}) [{exc.__class__.__name__}]: {detail} | URL: {job_link}",
+            )
             return "failed"
 
     def _emit_log(self, level: str, message: str) -> None:

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...modules.collection.observability import LogEvent, LogEventBroadcaster
 from ...modules.collection.orchestrator import MasterCollectionOrchestrator
+from ...modules.collection.orchestrator.validators import format_diagnostic_error
 from ...modules.collection.storage.hunt_summary import (
     fetch_hunt_activities,
     fetch_hunt_sessions,
@@ -112,12 +113,27 @@ def purge_and_compact_hunt_storage(
             status_code=HTTPStatus.CONFLICT,
             detail="Cannot purge and compact SQLite while a hunt sweep is running.",
         )
-    result = compact_and_purge_storage(repo.db_path, retention_days=retention_days)
+    try:
+        result = compact_and_purge_storage(repo.db_path, retention_days=retention_days)
+    except Exception as exc:
+        err_msg = f"SQLite purge & compaction failed: {format_diagnostic_error(exc)}"
+        repo.save_log(level="ERROR", source="STORAGE", message=err_msg)
+        broadcaster.publish(LogEvent(level="ERROR", source="STORAGE", message=err_msg))
+        raise HTTPException(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            detail=err_msg,
+        ) from exc
+
     if result["purged_jobs"] > 0 or result["purged_logs"] > 0:
         msg = (
             f"Purged {result['purged_jobs']} jobs and {result['purged_logs']} "
             f"logs older than {retention_days} days and compacted SQLite."
         )
-        repo.save_log(level="INFO", source="STORAGE", message=msg)
-        broadcaster.publish(LogEvent(level="INFO", source="STORAGE", message=msg))
+    else:
+        msg = (
+            f"SQLite compacted cleanly (0 records older than {retention_days} days; "
+            f"{result['db_size_bytes_after']} bytes)."
+        )
+    repo.save_log(level="INFO", source="STORAGE", message=msg)
+    broadcaster.publish(LogEvent(level="INFO", source="STORAGE", message=msg))
     return result

@@ -1,11 +1,13 @@
 """API routes for collection triggering, scheduler control, and jobs retrieval."""
 
+import contextlib
 from http import HTTPStatus
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from ...modules.collection.observability import LogEvent
 from ...modules.collection.orchestrator import (
     BlackoutBlockedError,
     ConfigurationLimitExceededError,
@@ -17,6 +19,7 @@ from ...modules.collection.orchestrator import (
     SchedulerControlResponse,
 )
 from ...modules.collection.orchestrator.validators import (
+    format_diagnostic_error,
     inspect_readiness,
     validate_pipeline_preconditions,
 )
@@ -58,9 +61,26 @@ RepositoryDep = Annotated[JobHuntRepository, Depends(get_repository)]
 ResumeManagerDep = Annotated[ResumeStorageManager, Depends(get_resume_manager)]
 
 
+def _emit_route_log(
+    orchestrator: MasterCollectionOrchestrator,
+    level: str,
+    source: str,
+    message: str,
+) -> None:
+    broadcaster = getattr(orchestrator, "_broadcaster", None)
+    repo = getattr(orchestrator, "_repo", None)
+    if broadcaster is not None:
+        with contextlib.suppress(Exception):
+            broadcaster.publish(LogEvent(level=level, source=source, message=message))
+    if repo is not None:
+        with contextlib.suppress(Exception):
+            repo.save_log(level=level, source=source, message=message)
+
+
 def _verify_pipeline_readiness(
     orchestrator: MasterCollectionOrchestrator,
     resume_mgr: ResumeStorageManager,
+    action_label: str = "pipeline",
 ) -> None:
     try:
         validate_pipeline_preconditions(resume_mgr, orchestrator._profile_service)
@@ -69,6 +89,12 @@ def _verify_pipeline_readiness(
         NoActiveBatchesError,
         ConfigurationLimitExceededError,
     ) as exc:
+        _emit_route_log(
+            orchestrator,
+            "WARNING",
+            "ORCHESTRATOR",
+            f"Pre-flight check blocked {action_label}: {exc}",
+        )
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail=str(exc),
@@ -112,13 +138,19 @@ async def run_collection_now(
     results_wanted: int = Query(default=20, ge=1, le=100),
 ) -> CrawlRunOutcome:
     """Run full collection sweep with duplicate check, logging, and SQLite save."""
-    _verify_pipeline_readiness(orchestrator, resume_mgr)
+    _verify_pipeline_readiness(orchestrator, resume_mgr, action_label="sweep")
     try:
         return await orchestrator.run_collection(
             ignore_blackout=ignore_blackout,
             results_wanted=results_wanted,
         )
     except OrchestratorBusyError as exc:
+        _emit_route_log(
+            orchestrator,
+            "WARNING",
+            "ORCHESTRATOR",
+            f"Manual sweep request ignored: {exc}",
+        )
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
             detail=str(exc),
@@ -150,7 +182,7 @@ async def start_scheduler_loop(
     resume_mgr: ResumeManagerDep,
 ) -> SchedulerControlResponse:
     """Enable daily crawl loop respecting blackouts and jitter."""
-    _verify_pipeline_readiness(orchestrator, resume_mgr)
+    _verify_pipeline_readiness(orchestrator, resume_mgr, action_label="scheduler")
     return await orchestrator.start_scheduler()
 
 
@@ -205,4 +237,20 @@ async def run_enrichment_now(
     limit: int | None = Query(default=None, ge=1, le=500),
 ) -> EnrichmentRunReport:
     """Enrich discovered jobs with full descriptions using human reading pauses."""
-    return await orchestrator.run_enrichment(limit=limit)
+    try:
+        report = await orchestrator.run_enrichment(limit=limit)
+    except Exception as exc:
+        err = f"Manual enrichment failed: {format_diagnostic_error(exc)}"
+        _emit_route_log(orchestrator, "ERROR", "ENRICHER", err)
+        raise HTTPException(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            detail=err,
+        ) from exc
+    if report.total_checked == 0:
+        _emit_route_log(
+            orchestrator,
+            "INFO",
+            "ENRICHER",
+            "Manual enrichment skipped: 0 pending jobs need full descriptions.",
+        )
+    return report

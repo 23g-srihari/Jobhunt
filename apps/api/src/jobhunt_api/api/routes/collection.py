@@ -1,5 +1,6 @@
 """Plan and run collection for the saved search profiles."""
 
+import contextlib
 from http import HTTPStatus
 from typing import Annotated, cast
 from uuid import UUID
@@ -10,6 +11,7 @@ from ...config import settings
 from ...modules.collection.adapters.jobspy import JobSpyPatchManager
 from ...modules.collection.contracts import JobSourceName
 from ...modules.collection.job_source import JobSource
+from ...modules.collection.observability import LogEvent
 from ...modules.collection.planning import (
     CollectionPlan,
     CollectionPlanner,
@@ -45,6 +47,19 @@ def get_collectors(request: Request) -> tuple[JobSource, ...]:
 
 StateStoreDep = Annotated[CollectionStateStore, Depends(get_state_store)]
 CollectorsDep = Annotated[tuple[JobSource, ...], Depends(get_collectors)]
+
+
+def _emit_collector_log(request: Request, level: str, message: str) -> None:
+    broadcaster = getattr(request.app.state, "log_broadcaster", None)
+    repo = getattr(request.app.state, "repository", None)
+    if broadcaster is not None:
+        with contextlib.suppress(Exception):
+            broadcaster.publish(
+                LogEvent(level=level, source="COLLECTOR", message=message)
+            )
+    if repo is not None:
+        with contextlib.suppress(Exception):
+            repo.save_log(level=level, source="COLLECTOR", message=message)
 
 
 @router.post(
@@ -164,6 +179,7 @@ def get_sources_status(
     summary="Upgrade python-jobspy and verify sources with probe",
 )
 def upgrade_and_verify_sources(
+    request: Request,
     state_store: StateStoreDep,
     collectors: CollectorsDep,
     body: PatchUpgradeRequest | None = None,
@@ -175,14 +191,20 @@ def upgrade_and_verify_sources(
         try:
             target_source = JobSourceName(request_data.source.lower())
         except ValueError as err:
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST,
-                detail=f"Unknown source '{request_data.source}'.",
-            ) from err
+            msg = f"Unknown source '{request_data.source}'."
+            _emit_collector_log(request, "WARNING", f"Patch verify rejected: {msg}")
+            raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=msg) from err
 
     manager = JobSpyPatchManager(state_store=state_store, collectors=collectors)
     result = manager.upgrade_and_verify(
         source=target_source, force_probe=request_data.force_probe
+    )
+    lvl = "INFO" if result.status.value in ("UPGRADED", "UP_TO_DATE") else "WARNING"
+    _emit_collector_log(
+        request,
+        lvl,
+        f"JobSpy patch/probe [{result.status.value}] "
+        f"(v{result.previous_version} -> v{result.current_version}): {result.message}",
     )
     return PatchUpgradeResponse(
         status=result.status.value,
@@ -202,6 +224,7 @@ def upgrade_and_verify_sources(
     summary="Upgrade python-jobspy and verify a specific source",
 )
 def upgrade_and_verify_specific_source(
+    request: Request,
     source_name: str,
     state_store: StateStoreDep,
     collectors: CollectorsDep,
@@ -211,13 +234,19 @@ def upgrade_and_verify_specific_source(
     try:
         source = JobSourceName(source_name.lower())
     except ValueError as err:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail=f"Unknown source '{source_name}'.",
-        ) from err
+        msg = f"Unknown source '{source_name}'."
+        _emit_collector_log(request, "WARNING", f"Patch verify rejected: {msg}")
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=msg) from err
 
     manager = JobSpyPatchManager(state_store=state_store, collectors=collectors)
     result = manager.upgrade_and_verify(source=source, force_probe=force_probe)
+    lvl = "INFO" if result.status.value in ("UPGRADED", "UP_TO_DATE") else "WARNING"
+    _emit_collector_log(
+        request,
+        lvl,
+        f"JobSpy patch/probe for {source.value} [{result.status.value}]: "
+        f"{result.message}",
+    )
     return PatchUpgradeResponse(
         status=result.status.value,
         previous_version=result.previous_version,

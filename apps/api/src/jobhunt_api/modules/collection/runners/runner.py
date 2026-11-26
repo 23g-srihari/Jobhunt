@@ -114,26 +114,26 @@ class SourceSmokeRunner:
         started_timer = self._monotonic_clock()
         try:
             result = collector.collect_jobs(search_request)
-        except Exception:
+        except Exception as exc:
             result = JobCollectionResult(
                 errors=(
                     CollectionError(
                         category=CollectionErrorCategory.ADAPTER_ERROR,
                         message=(
                             f"{collector.source_name.display_name} smoke collection "
-                            "failed unexpectedly."
+                            f"failed unexpectedly [{exc.__class__.__name__}]."
                         ),
                     ),
                 ),
             )
-        except BaseException:
+        except BaseException as exc:
             result = JobCollectionResult(
                 errors=(
                     CollectionError(
                         category=CollectionErrorCategory.ADAPTER_ERROR,
                         message=(
                             f"{collector.source_name.display_name} smoke collection "
-                            "failed unexpectedly."
+                            f"failed unexpectedly [{exc.__class__.__name__}]."
                         ),
                     ),
                 ),

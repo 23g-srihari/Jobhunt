@@ -1,5 +1,6 @@
 """API endpoints for AI Job Matching and OpenRouter configuration."""
 
+import contextlib
 import time
 from http import HTTPStatus
 from typing import Annotated
@@ -7,6 +8,8 @@ from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from ...modules.collection.observability import LogEvent
+from ...modules.collection.orchestrator.validators import format_diagnostic_error
 from ...modules.collection.storage.repository import JobHuntRepository
 from ...modules.matching.adapters.openrouter import OpenRouterEvaluator
 from ...modules.matching.service import JobMatchingBatchEngine
@@ -26,6 +29,7 @@ from ..schemas.matching import (
     parse_openrouter_models,
 )
 from .approved_jobs import router as approved_jobs_router
+from .logs import BroadcasterDep
 
 router = APIRouter(prefix="/api/matching", tags=["matching"])
 router.include_router(approved_jobs_router)
@@ -64,6 +68,18 @@ ResumeDep = Annotated[ResumeStorageManager, Depends(get_resume_manager)]
 RepoDep = Annotated[JobHuntRepository, Depends(get_repository)]
 
 
+def _emit_matching_route_log(
+    repo: JobHuntRepository,
+    broadcaster: BroadcasterDep,
+    level: str,
+    message: str,
+) -> None:
+    with contextlib.suppress(Exception):
+        broadcaster.publish(LogEvent(level=level, source="AI_MATCHER", message=message))
+    with contextlib.suppress(Exception):
+        repo.save_log(level=level, source="AI_MATCHER", message=message)
+
+
 @router.get("/settings", response_model=MatchingSettingsPublic)
 def get_matching_settings(manager: SettingsDep) -> MatchingSettingsPublic:
     """Return non-sensitive AI matching settings and masked API key."""
@@ -92,6 +108,8 @@ def update_matching_settings(
     update: MatchingSettingsUpdate,
     manager: SettingsDep,
     engine: EngineDep,
+    repo: RepoDep,
+    broadcaster: BroadcasterDep,
 ) -> MatchingSettingsPublic:
     """Persist AI matching settings updates."""
     if engine.is_running:
@@ -100,11 +118,24 @@ def update_matching_settings(
             detail="Cannot update settings while an AI matching sweep is in progress.",
         )
     try:
-        manager.update_settings(update)
+        updated = manager.update_settings(update)
     except ValueError as exc:
+        _emit_matching_route_log(
+            repo,
+            broadcaster,
+            "WARNING",
+            f"Rejected AI matching settings update: {exc}",
+        )
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST, detail=str(exc)
         ) from exc
+    _emit_matching_route_log(
+        repo,
+        broadcaster,
+        "INFO",
+        f"Updated AI matching settings (model={updated.selected_model}, "
+        f"threshold={updated.match_threshold}%, concurrency={updated.concurrency}).",
+    )
     return get_matching_settings(manager)
 
 
@@ -112,17 +143,25 @@ def update_matching_settings(
 async def test_openrouter_connection(
     payload: ConnectionTestRequest,
     manager: SettingsDep,
+    repo: RepoDep,
+    broadcaster: BroadcasterDep,
 ) -> ConnectionTestResponse:
     """Verify OpenRouter API key connectivity."""
     key_to_test = payload.api_key or manager.get_settings().openrouter_api_key
     if not key_to_test:
-        return ConnectionTestResponse(
-            status="ERROR",
-            valid=False,
-            message="No OpenRouter API key provided or currently saved.",
+        msg = "No OpenRouter API key provided or currently saved."
+        _emit_matching_route_log(
+            repo, broadcaster, "WARNING", f"OpenRouter connection test: {msg}"
         )
+        return ConnectionTestResponse(status="ERROR", valid=False, message=msg)
     evaluator = OpenRouterEvaluator(api_key=key_to_test)
     valid, message = await evaluator.test_connection()
+    _emit_matching_route_log(
+        repo,
+        broadcaster,
+        "INFO" if valid else "WARNING",
+        f"OpenRouter connection test: {message}",
+    )
     status_str = "SUCCESS" if valid else "ERROR"
     return ConnectionTestResponse(status=status_str, valid=valid, message=message)
 
@@ -160,6 +199,8 @@ async def run_matching_batch(
     engine: EngineDep,
     manager: SettingsDep,
     resumes: ResumeDep,
+    repo: RepoDep,
+    broadcaster: BroadcasterDep,
     limit: int | None = Query(default=None, ge=1, le=100),
 ) -> MatchingBatchResponse:
     """Trigger an AI matching evaluation batch for pending enriched jobs."""
@@ -169,26 +210,38 @@ async def run_matching_batch(
             detail="An AI matching sweep is currently in progress.",
         )
     if not resumes.get_all_resumes():
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail="Cannot start matching: upload at least 1 valid resume first.",
-        )
+        detail = "Cannot start matching: upload at least 1 valid resume first."
+        _emit_matching_route_log(repo, broadcaster, "WARNING", detail)
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=detail)
     if not manager.get_settings().openrouter_api_key:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail="Cannot start matching: OpenRouter API key not configured.",
-        )
+        detail = "Cannot start matching: OpenRouter API key not configured."
+        _emit_matching_route_log(repo, broadcaster, "WARNING", detail)
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=detail)
     selected_model = manager.get_settings().selected_model
     if _cached_models[1] and not any(m.id == selected_model for m in _cached_models[1]):
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail=(
-                f"Cannot start matching: model '{selected_model}' is no longer "
-                "available on OpenRouter. Please select an active model in Settings."
-            ),
+        detail = (
+            f"Cannot start matching: model '{selected_model}' is no longer "
+            "available on OpenRouter. Please select an active model in Settings."
         )
+        _emit_matching_route_log(repo, broadcaster, "WARNING", detail)
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=detail)
 
-    report = await engine.run_batch(limit=limit)
+    try:
+        report = await engine.run_batch(limit=limit)
+    except Exception as exc:
+        err = f"Manual AI matching batch failed: {format_diagnostic_error(exc)}"
+        _emit_matching_route_log(repo, broadcaster, "ERROR", err)
+        raise HTTPException(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            detail=err,
+        ) from exc
+    if report.total_processed == 0 and not engine._stop_requested:
+        _emit_matching_route_log(
+            repo,
+            broadcaster,
+            "INFO",
+            "Manual AI matching skipped: 0 enriched jobs pending evaluation.",
+        )
     status = "STOPPED" if engine._stop_requested else "COMPLETED"
     msg = (
         f"AI matching finished in {report.duration_seconds}s: "

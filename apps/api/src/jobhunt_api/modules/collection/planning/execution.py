@@ -231,4 +231,5 @@ def _summarize_source(
         found=source_report.result_count,
         elapsed_seconds=source_report.elapsed_seconds,
         errors=tuple(error.message for error in source_report.errors),
+        warnings=tuple(warning.message for warning in source_report.warnings),
     )

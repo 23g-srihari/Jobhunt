@@ -1,11 +1,14 @@
 """FastAPI composition root wiring modules, dependency overrides, and state."""
 
+import contextlib
 from collections.abc import Sequence
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
 
 from ..config import settings
 from ..modules.auth import AuthService
@@ -21,6 +24,7 @@ from ..modules.collection.orchestrator import (
     MasterCollectionOrchestrator,
     OrchestratorComponents,
 )
+from ..modules.collection.orchestrator.validators import format_diagnostic_error
 from ..modules.collection.planning import (
     CollectionStateStore,
     InMemoryCollectionStateStore,
@@ -73,6 +77,14 @@ from .routes.orchestrator import get_orchestrator, get_repository, get_resume_ma
 from .routes.search_profiles import get_service
 
 
+def _normalize_log_level(level: str) -> str:
+    """Normalize log levels, mapping WARN aliases to WARNING."""
+    upper = level.strip().upper()
+    if upper == "WARN":
+        return "WARNING"
+    return upper if upper in ("INFO", "WARNING", "ERROR", "DEBUG") else "INFO"
+
+
 def _build_default_collectors() -> tuple[JobSource, ...]:
     return (
         LinkedInJobCollector(),
@@ -99,6 +111,26 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/")
     def root() -> dict[str, str]:
         return {"api": "jobhunt", "version": settings.api_version}
+
+
+def _register_exception_handlers(
+    app: FastAPI,
+    repo: JobHuntRepository,
+    broadcaster: LogEventBroadcaster,
+) -> None:
+    async def _handle_unhandled_error(request: Request, exc: Exception) -> Response:
+        diag = format_diagnostic_error(exc)
+        msg = f"Unhandled {request.method} {request.url.path} error: {diag}"
+        with contextlib.suppress(Exception):
+            broadcaster.publish(LogEvent(level="ERROR", source="API", message=msg))
+        with contextlib.suppress(Exception):
+            repo.save_log(level="ERROR", source="API", message=msg)
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"detail": f"Internal server error: {diag}"},
+        )
+
+    app.add_exception_handler(Exception, _handle_unhandled_error)
 
 
 def _make_getter(val: Any) -> Any:
@@ -163,11 +195,7 @@ def create_app(
     auth_svc = auth_service or AuthService(db_path=Path("data/jobhunt.db"))
 
     def _resume_log(level: str, message: str) -> None:
-        lvl = (
-            level.upper()
-            if level.upper() in ("INFO", "WARNING", "ERROR", "DEBUG")
-            else "INFO"
-        )
+        lvl = _normalize_log_level(level)
         broadcaster.publish(
             LogEvent(level=lvl, source="RESUME_MANAGER", message=message)
         )
@@ -186,11 +214,7 @@ def create_app(
     )
 
     def _matching_log(level: str, message: str) -> None:
-        lvl = (
-            level.upper()
-            if level.upper() in ("INFO", "WARNING", "ERROR", "DEBUG")
-            else "INFO"
-        )
+        lvl = _normalize_log_level(level)
         broadcaster.publish(LogEvent(level=lvl, source="AI_MATCHER", message=message))
         repo.save_log(level=lvl, source="AI_MATCHER", message=message)
 
@@ -255,6 +279,7 @@ def create_app(
         },
     )
 
+    _register_exception_handlers(app, repo, broadcaster)
     _register_routes(app)
     return app
 

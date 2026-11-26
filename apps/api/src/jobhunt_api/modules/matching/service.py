@@ -22,6 +22,15 @@ from .settings import MatchingSettingsManager
 LogEmitter = Callable[[str, str], None]
 
 
+def _format_exc_line(exc: BaseException) -> str:
+    detail = " ".join(str(exc).split())
+    if len(detail) > 240:
+        detail = f"{detail[:237]}..."
+    if detail:
+        return f"[{exc.__class__.__name__}]: {detail}"
+    return f"[{exc.__class__.__name__}]"
+
+
 class JobMatchingBatchEngine:
     """Orchestrates parallel AI evaluations with threshold filtering."""
 
@@ -103,6 +112,9 @@ class JobMatchingBatchEngine:
         if evaluator is None:
             raise RuntimeError("No evaluator configured for matching engine.")
 
+        model_label = (
+            getattr(evaluator, "_selected_model", None) or evaluator.__class__.__name__
+        )
         self._is_running = True
         self._stop_requested = False
         start_time = time.monotonic()
@@ -111,6 +123,7 @@ class JobMatchingBatchEngine:
         approved_count = 0
         rejected_count = 0
         failed_count = 0
+        cancelled_count = 0
 
         async def _worker(job: dict[str, object]) -> str:
             if self._stop_requested:
@@ -125,8 +138,9 @@ class JobMatchingBatchEngine:
         try:
             self._emit_log(
                 "INFO",
-                f"Starting AI matching batch: {len(pending_jobs)} jobs with "
-                f"concurrency={concurrency}, threshold={threshold}%.",
+                f"Starting AI matching batch: {len(pending_jobs)} jobs "
+                f"(model={model_label}, concurrency={concurrency}, "
+                f"threshold={threshold}%).",
             )
             tasks = [asyncio.create_task(_worker(job)) for job in pending_jobs]
             results = await asyncio.gather(*tasks, return_exceptions=False)
@@ -138,13 +152,18 @@ class JobMatchingBatchEngine:
                     rejected_count += 1
                 elif outcome == "FAILED":
                     failed_count += 1
+                elif outcome == "CANCELLED":
+                    cancelled_count += 1
 
             duration = round(time.monotonic() - start_time, 2)
             processed = approved_count + rejected_count + failed_count
+            cancel_note = f", {cancelled_count} cancelled" if cancelled_count else ""
+            lvl = "WARNING" if failed_count > 0 or cancelled_count > 0 else "INFO"
             self._emit_log(
-                "INFO",
+                lvl,
                 f"AI matching finished in {duration}s: {processed} evaluated "
-                f"({approved_count} approved, {rejected_count} rejected).",
+                f"({approved_count} approved, {rejected_count} rejected, "
+                f"{failed_count} failed{cancel_note}).",
             )
             return MatchBatchReport(
                 total_processed=processed,
@@ -216,8 +235,8 @@ class JobMatchingBatchEngine:
                 )
                 self._emit_log(
                     "INFO",
-                    f"Approved fit ({result.highest_score}%): {role} @ {company} "
-                    f"matched with '{result.best_resume_name}'.",
+                    f"Approved fit ({result.highest_score}%): '{role}' @ {company} "
+                    f"[{job_id}] matched '{result.best_resume_name}'.",
                 )
                 return "APPROVED"
 
@@ -237,7 +256,8 @@ class JobMatchingBatchEngine:
             )
             self._emit_log(
                 "ERROR",
-                f"Circuit breaker tripped on job {job_id}: {fatal_exc}. Halting batch.",
+                f"AI circuit breaker tripped on '{role}' @ {company} ({job_id}) "
+                f"{_format_exc_line(fatal_exc)}. Halting batch.",
             )
             return "CANCELLED"
         except Exception as exc:
@@ -245,11 +265,17 @@ class JobMatchingBatchEngine:
                 job_id=job_id,
                 ai_status="FAILED",
             )
-            self._emit_log("ERROR", f"AI evaluation error on job {job_id}: {exc}")
+            self._emit_log(
+                "ERROR",
+                f"AI evaluation error on '{role}' @ {company} ({job_id}) "
+                f"{_format_exc_line(exc)}",
+            )
             return "FAILED"
 
     def _emit_log(self, level: str, message: str) -> None:
-        self._repo.save_log(level=level, source="AI_MATCHER", message=message)
-        if self._log_emitter:
+        normalized = "WARNING" if level.upper() == "WARN" else level.upper()
+        if self._log_emitter is not None:
             with contextlib.suppress(Exception):
-                self._log_emitter(level, message)
+                self._log_emitter(normalized, message)
+            return
+        self._repo.save_log(level=normalized, source="AI_MATCHER", message=message)

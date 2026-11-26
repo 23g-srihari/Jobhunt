@@ -35,6 +35,13 @@ HTTP_TOO_MANY_REQUESTS = 429
 LogEmitter = Callable[[str, str], None]
 
 
+def _safe_exc_detail(exc: Exception) -> str:
+    detail = " ".join(str(exc).split())
+    if len(detail) > 200:
+        detail = f"{detail[:197]}..."
+    return detail or exc.__class__.__name__
+
+
 class OpenRouterError(Exception):
     """Base exception for OpenRouter operations."""
 
@@ -183,7 +190,6 @@ class OpenRouterEvaluator(JobMatchEvaluator):
             "Content-Type": "application/json",
         }
 
-        # Apply adaptive rate throttling if executing on a free-tier model
         if model.endswith(":free"):
             await self._enforce_free_tier_pacing()
 
@@ -209,9 +215,10 @@ class OpenRouterEvaluator(JobMatchEvaluator):
                     ) from exc
                 sleep_duration = self._calculate_backoff_sleep(response, attempt)
                 self._emit_log(
-                    "WARN",
-                    f"Transient rate limit on '{model}'. Retrying in "
-                    f"{sleep_duration:.1f}s (attempt {attempt}/{DEFAULT_MAX_RETRIES}).",
+                    "WARNING",
+                    f"Transient error on '{model}' [{exc.__class__.__name__}]: "
+                    f"{_safe_exc_detail(exc)}. Retrying in {sleep_duration:.1f}s "
+                    f"(attempt {attempt}/{DEFAULT_MAX_RETRIES}).",
                 )
                 await asyncio.sleep(sleep_duration)
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.NetworkError) as exc:
@@ -222,9 +229,11 @@ class OpenRouterEvaluator(JobMatchEvaluator):
                     ) from exc
                 idx = min(attempt - 1, len(RETRY_BACKOFF_LADDER) - 1)
                 self._emit_log(
-                    "WARN",
-                    f"Transient network glitch on '{model}'. Retrying in "
-                    f"{RETRY_BACKOFF_LADDER[idx]:.1f}s.",
+                    "WARNING",
+                    f"Network glitch on '{model}' [{exc.__class__.__name__}]: "
+                    f"{_safe_exc_detail(exc)}. Retrying in "
+                    f"{RETRY_BACKOFF_LADDER[idx]:.1f}s "
+                    f"(attempt {attempt}/{DEFAULT_MAX_RETRIES}).",
                 )
                 await asyncio.sleep(RETRY_BACKOFF_LADDER[idx])
 
@@ -247,7 +256,6 @@ class OpenRouterEvaluator(JobMatchEvaluator):
 
         ladder_idx = min(attempt - 1, len(RETRY_BACKOFF_LADDER) - 1)
         base = RETRY_BACKOFF_LADDER[ladder_idx]
-        # Full proportional jitter between 0.75x and 1.25x
         return max(1.0, base * random.uniform(0.75, 1.25))
 
     def _handle_response_status(self, response: httpx.Response, model: str) -> str:

@@ -41,18 +41,21 @@ class JobSpyCollectionRunner:
         try:
             with diagnostics_scope():
                 jobs_frame = fetch_jobs()
-        except TimeoutError:
+        except TimeoutError as exc:
             return _adapter_failure(
-                f"{source.display_name} collection timed out before results arrived.",
+                f"{source.display_name} collection timed out before results arrived "
+                f"{_safe_error_hint(exc)}.",
                 retryable=True,
             )
         except Exception as exc:
             if _is_rate_limited_exception(exc):
                 return _rate_limited_failure(
-                    f"{source.display_name} received rate-limit throttle (HTTP 429)."
+                    f"{source.display_name} received rate-limit throttle (HTTP 429) "
+                    f"{_safe_error_hint(exc)}."
                 )
             return _adapter_failure(
-                f"{source.display_name} collection failed before results arrived."
+                f"{source.display_name} collection failed before results arrived "
+                f"{_safe_error_hint(exc)}."
             )
 
         if not isinstance(jobs_frame, pd.DataFrame):
@@ -97,6 +100,16 @@ def _empty_diagnostics_scope() -> Iterator[None]:
 
 def _no_errors() -> tuple[CollectionError, ...]:
     return ()
+
+
+def _safe_error_hint(exc: Exception) -> str:
+    """Return exception class and HTTP status without leaking raw payloads."""
+    status = getattr(exc, "status_code", None) or getattr(
+        getattr(exc, "response", None), "status_code", None
+    )
+    if status is not None:
+        return f"[{exc.__class__.__name__}, HTTP {status}]"
+    return f"[{exc.__class__.__name__}]"
 
 
 def _is_rate_limited_exception(exc: Exception) -> bool:

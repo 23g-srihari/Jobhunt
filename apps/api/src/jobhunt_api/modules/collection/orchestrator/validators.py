@@ -2,9 +2,14 @@
 
 from datetime import datetime
 
-from ..contracts import SearchProfile, SearchProfileResponse
+from ..contracts import JobSourceName, SearchProfile, SearchProfileResponse
 from ..observability import LogEventBroadcaster
-from ..planning.outcomes import PlannedCollectionResult
+from ..planning.models import CollectionMode, CollectionPlan
+from ..planning.outcomes import (
+    PlannedCollectionResult,
+    PlannedUnitOutcome,
+    SourceRunSummary,
+)
 from ..profiles.service import SearchProfileService
 from ..runners import JobDescriptionEnricher
 from ..scheduler import is_in_afternoon_blackout, is_in_night_blackout
@@ -12,8 +17,10 @@ from ..storage import JobHuntRepository
 from .models import (
     BlackoutBlockedError,
     ConfigurationLimitExceededError,
+    CrawlRunOutcome,
     NoActiveBatchesError,
     NoResumesConfiguredError,
+    OrchestratorRunStatus,
 )
 
 MAX_RESUMES = 4
@@ -141,30 +148,137 @@ def validate_pipeline_preconditions(
     return tuple(to_search_profile(resp) for resp in active_responses)
 
 
+def format_diagnostic_error(exc: BaseException) -> str:
+    """Format single-line sanitized [ExceptionClass]: detail error text."""
+    detail = " ".join(str(exc).split())
+    if len(detail) > 280:
+        detail = f"{detail[:277]}..."
+    if detail:
+        return f"[{exc.__class__.__name__}]: {detail}"
+    return f"[{exc.__class__.__name__}]"
+
+
+def format_sweep_start_message(
+    run_id: str,
+    roles_count: int,
+    plan: CollectionPlan,
+    results_wanted: int,
+) -> str:
+    """Build detailed sweep start log with roles, planned units, mode, and target."""
+    total_units = len(plan.units)
+    bootstrap_units = sum(
+        1 for unit in plan.units if unit.mode is CollectionMode.BOOTSTRAP
+    )
+    incremental_units = total_units - bootstrap_units
+    return (
+        f"Starting crawl sweep {run_id}: {roles_count} role(s), "
+        f"{total_units} unit(s) ({bootstrap_units} bootstrap, "
+        f"{incremental_units} incremental), target={results_wanted}/board."
+    )
+
+
+def build_crawl_outcome(
+    run_id: str,
+    result: PlannedCollectionResult,
+    saved_count: int,
+    metrics: tuple[int, float],
+    *,
+    halted: bool = False,
+) -> CrawlRunOutcome:
+    """Build the CrawlRunOutcome with unit completion or early-halt summary."""
+    purged_jobs, duration = metrics
+    total_units = len(result.plan.units)
+    verb = "halted early" if halted else "finished"
+    status = (
+        OrchestratorRunStatus.CANCELLED if halted else OrchestratorRunStatus.COMPLETED
+    )
+    message = (
+        f"Sweep {run_id} {verb} in {duration}s "
+        f"({len(result.unit_outcomes)}/{total_units} units): "
+        f"{result.total_raw} raw, {saved_count} unique saved, "
+        f"{result.duplicate_count} duplicates skipped."
+    )
+    return CrawlRunOutcome(
+        status=status,
+        run_id=run_id,
+        batches_crawled=total_units,
+        raw_jobs_found=result.total_raw,
+        unique_jobs_saved=saved_count,
+        duplicate_jobs_skipped=result.duplicate_count,
+        purged_old_records=purged_jobs,
+        duration_seconds=duration,
+        message=message,
+    )
+
+
+def _entries_for_source_summary(
+    outcome: PlannedUnitOutcome,
+    summary: SourceRunSummary,
+) -> list[tuple[str, str, str]]:
+    board_src = summary.source.upper()
+    throttled = {src.value.lower() for src in outcome.throttled_sources}
+    hrs = outcome.hours_old_by_source.get(
+        JobSourceName(summary.source.lower()), outcome.hours_old
+    )
+    ctx = (
+        f"{outcome.unit.location}, {hrs}h {outcome.mode.value.upper()}, "
+        f"{summary.elapsed_seconds:.1f}s"
+    )
+    if summary.status == "failed":
+        reason = "; ".join(summary.errors) or "Board request failed."
+        is_throttled = summary.source.lower() in throttled
+        lvl = "WARNING" if is_throttled else "ERROR"
+        prefix = "Throttled" if is_throttled else "Failed"
+        return [
+            (lvl, board_src, f"{prefix} on '{summary.keyword_group}' ({ctx}): {reason}")
+        ]
+
+    entries: list[tuple[str, str, str]] = []
+    if summary.status == "partial" or summary.errors:
+        err_text = "; ".join(summary.errors) or "Partial provider error."
+        entries.append(
+            (
+                "INFO",
+                board_src,
+                f"Scanned '{summary.keyword_group}' ({ctx}): "
+                f"{summary.found} jobs (partial).",
+            )
+        )
+        entries.append(
+            (
+                "WARNING",
+                board_src,
+                f"Partial failure on '{summary.keyword_group}' ({ctx}): {err_text}",
+            )
+        )
+    else:
+        suffix = " (no matching postings in window)" if summary.found == 0 else ""
+        entries.append(
+            (
+                "INFO",
+                board_src,
+                f"Scanned '{summary.keyword_group}' ({ctx}): {summary.found} "
+                f"jobs{suffix}.",
+            )
+        )
+    if summary.warnings:
+        entries.append(
+            (
+                "WARNING",
+                board_src,
+                f"Provider warning on '{summary.keyword_group}' ({ctx}): "
+                f"{'; '.join(summary.warnings)}",
+            )
+        )
+    return entries
+
+
 def collect_unit_log_entries(
     result: PlannedCollectionResult,
 ) -> list[tuple[str, str, str]]:
-    """Build (level, source, message) tuples for every board search unit."""
+    """Build detailed (level, source, message) tuples for every board search unit."""
     entries: list[tuple[str, str, str]] = []
     for outcome in result.unit_outcomes:
-        throttled = {src.value.lower() for src in outcome.throttled_sources}
         for summary in outcome.source_summaries:
-            board_src = summary.source.upper()
-            if summary.status == "failed":
-                reason = "; ".join(summary.errors) or "Board request failed."
-                is_throttled = summary.source.lower() in throttled
-                lvl = "WARNING" if is_throttled else "ERROR"
-                prefix = "Throttled" if is_throttled else "Failed"
-                entries.append(
-                    (lvl, board_src, f"{prefix} on '{summary.keyword_group}': {reason}")
-                )
-            else:
-                entries.append(
-                    (
-                        "INFO",
-                        board_src,
-                        f"Scanned '{summary.keyword_group}': "
-                        f"{summary.found} jobs in {summary.elapsed_seconds:.1f}s.",
-                    )
-                )
+            entries.extend(_entries_for_source_summary(outcome, summary))
     return entries

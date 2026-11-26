@@ -1,10 +1,12 @@
 """API endpoints for local markdown resume management."""
 
+import contextlib
 from http import HTTPStatus
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
+from ...modules.collection.observability import LogEvent
 from ...modules.resumes import (
     ResumeDetail,
     ResumeListResponse,
@@ -21,6 +23,19 @@ def get_resume_manager(request: Request) -> ResumeStorageManager:
 
 
 ManagerDep = Annotated[ResumeStorageManager, Depends(get_resume_manager)]
+
+
+def _emit_resume_warning(request: Request, message: str) -> None:
+    broadcaster = getattr(request.app.state, "log_broadcaster", None)
+    repo = getattr(request.app.state, "repository", None)
+    if broadcaster is not None:
+        with contextlib.suppress(Exception):
+            broadcaster.publish(
+                LogEvent(level="WARNING", source="RESUME_MANAGER", message=message)
+            )
+    if repo is not None:
+        with contextlib.suppress(Exception):
+            repo.save_log(level="WARNING", source="RESUME_MANAGER", message=message)
 
 
 @router.get(
@@ -88,6 +103,7 @@ def upload_resume_json(
     summary="Upload a .md file directly via multipart form data",
 )
 async def upload_resume_file(
+    request: Request,
     slot: int,
     manager: ManagerDep,
     custom_name: Annotated[str, Form(description="Label for this resume")],
@@ -104,48 +120,40 @@ async def upload_resume_file(
         )
 
     if years_of_experience < 0.0 or years_of_experience > 50.0:
-        raise HTTPException(
-            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail=(
-                "years_of_experience must be between 0.0 and 50.0, "
-                f"got {years_of_experience}."
-            ),
+        msg = (
+            f"years_of_experience must be between 0.0 and 50.0, "
+            f"got {years_of_experience}."
         )
+        _emit_resume_warning(request, f"Slot {slot} upload rejected: {msg}")
+        raise HTTPException(status_code=HTTPStatus.UNPROCESSABLE_ENTITY, detail=msg)
 
-    # 1. Enforce strict .md extension
     filename = file.filename or ""
     if not filename.lower().endswith(".md"):
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail=(
-                f"Invalid file type '{filename}'. Strictly only Markdown (.md) "
-                "files are accepted."
-            ),
+        msg = (
+            f"Invalid file type '{filename}'. Strictly only Markdown (.md) "
+            "files are accepted."
         )
+        _emit_resume_warning(request, f"Slot {slot} upload rejected: {msg}")
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=msg)
 
-    # 2. Validate custom name
     clean_name = custom_name.strip()
     if not clean_name:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail="custom_name cannot be blank.",
-        )
+        msg = "custom_name cannot be blank."
+        _emit_resume_warning(request, f"Slot {slot} upload rejected: {msg}")
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=msg)
 
-    # 3. Read and decode content safely
     content_bytes = await file.read()
     try:
         raw_markdown = content_bytes.decode("utf-8")
     except UnicodeDecodeError as err:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail="File content must be valid UTF-8 encoded text.",
-        ) from err
+        msg = "File content must be valid UTF-8 encoded text."
+        _emit_resume_warning(request, f"Slot {slot} upload rejected: {msg}")
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=msg) from err
 
     if len(raw_markdown.strip()) < 10:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail="Resume content must contain at least 10 non-whitespace characters.",
-        )
+        msg = "Resume content must contain at least 10 non-whitespace characters."
+        _emit_resume_warning(request, f"Slot {slot} upload rejected: {msg}")
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=msg)
 
     return manager.save_resume(
         slot=slot,
