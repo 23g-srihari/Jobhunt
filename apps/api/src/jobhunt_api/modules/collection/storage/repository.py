@@ -136,8 +136,11 @@ class JobHuntRepository:
 
     def purge_records_older_than(self, days: int = 20) -> tuple[int, int]:
         """Delete records older than retention threshold (cascades to approved)."""
-        job_query = "DELETE FROM raw_job_hunt WHERE collected_at < datetime('now', ?)"
-        log_query = "DELETE FROM logs WHERE timestamp < datetime('now', ?)"
+        job_query = (
+            "DELETE FROM raw_job_hunt "
+            "WHERE julianday(collected_at) < julianday('now', ?)"
+        )
+        log_query = "DELETE FROM logs WHERE julianday(timestamp) < julianday('now', ?)"
         modifier = f"-{days} days"
 
         with get_connection(self._db_path) as conn:

@@ -4,6 +4,7 @@ from datetime import datetime
 
 from ..contracts import SearchProfile, SearchProfileResponse
 from ..observability import LogEventBroadcaster
+from ..planning.outcomes import PlannedCollectionResult
 from ..profiles.service import SearchProfileService
 from ..runners import JobDescriptionEnricher
 from ..scheduler import is_in_afternoon_blackout, is_in_night_blackout
@@ -138,3 +139,32 @@ def validate_pipeline_preconditions(
         )
 
     return tuple(to_search_profile(resp) for resp in active_responses)
+
+
+def collect_unit_log_entries(
+    result: PlannedCollectionResult,
+) -> list[tuple[str, str, str]]:
+    """Build (level, source, message) tuples for every board search unit."""
+    entries: list[tuple[str, str, str]] = []
+    for outcome in result.unit_outcomes:
+        throttled = {src.value.lower() for src in outcome.throttled_sources}
+        for summary in outcome.source_summaries:
+            board_src = summary.source.upper()
+            if summary.status == "failed":
+                reason = "; ".join(summary.errors) or "Board request failed."
+                is_throttled = summary.source.lower() in throttled
+                lvl = "WARNING" if is_throttled else "ERROR"
+                prefix = "Throttled" if is_throttled else "Failed"
+                entries.append(
+                    (lvl, board_src, f"{prefix} on '{summary.keyword_group}': {reason}")
+                )
+            else:
+                entries.append(
+                    (
+                        "INFO",
+                        board_src,
+                        f"Scanned '{summary.keyword_group}': "
+                        f"{summary.found} jobs in {summary.elapsed_seconds:.1f}s.",
+                    )
+                )
+    return entries

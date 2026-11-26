@@ -25,6 +25,7 @@ from .models import (
     SchedulerControlResponse,
 )
 from .validators import (
+    collect_unit_log_entries,
     create_default_enricher,
     ensure_aware,
     ensure_not_in_blackout,
@@ -189,7 +190,6 @@ class MasterCollectionOrchestrator:
         if not ignore_blackout:
             ensure_not_in_blackout(self._now())
         profiles = self._require_valid_preconditions()
-
         self._emit("INFO", "ORCHESTRATOR", f"Starting crawl sweep {run_id}...")
         purged_jobs, purged_logs = self._repo.purge_records_older_than(days=20)
         if purged_jobs > 0 or purged_logs > 0:
@@ -198,12 +198,10 @@ class MasterCollectionOrchestrator:
                 "STORAGE",
                 f"Purged {purged_jobs} jobs and {purged_logs} logs older than 20 days.",
             )
-
         planner = CollectionPlanner(self._state_store, clock=self._clock)
         planner.synchronize_retirements(profiles)
         plan = planner.plan(profiles)
         was_bootstrap = any(u.mode == CollectionMode.BOOTSTRAP for u in plan.units)
-
         service = PlannedCollectionService(
             collectors=self._collectors,
             state_store=self._state_store,
@@ -216,8 +214,9 @@ class MasterCollectionOrchestrator:
             results_wanted=results_wanted,
             should_stop=self._should_halt_pipeline,
         )
+        for lvl, src, msg in collect_unit_log_entries(result):
+            self._emit(lvl, src, msg)
         self._abort_if_invalid_mid_sweep("sweep")
-
         saved_count = self._repo.save_jobs(result.jobs)
         duration = round(time.monotonic() - start_ts, 2)
         message = (
@@ -232,7 +231,6 @@ class MasterCollectionOrchestrator:
                 "Bootstrap crawl completed successfully. "
                 "Autonomous incremental daily schedule is ready to start.",
             )
-
         return CrawlRunOutcome(
             status=OrchestratorRunStatus.COMPLETED,
             run_id=run_id,

@@ -144,6 +144,7 @@ class JobDescriptionEnricher:
             )
             return "unavailable"
         except Exception as exc:
+            self._repo.update_job_description(job_id, None, status="FAILED")
             self._emit_log("ERROR", f"Enrichment error for job '{role}': {exc}")
             return "failed"
 

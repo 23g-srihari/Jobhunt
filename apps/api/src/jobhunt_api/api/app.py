@@ -30,6 +30,7 @@ from ..modules.collection.profiles.service import (
     SearchProfileService,
 )
 from ..modules.collection.storage import JobHuntRepository
+from ..modules.collection.storage.maintenance import run_startup_maintenance
 from ..modules.matching import (
     JobMatchingBatchEngine,
     MatchingEngineConfig,
@@ -44,6 +45,9 @@ from .routes import (
 )
 from .routes import (
     collection as _collection_module,
+)
+from .routes import (
+    hunt_logs as _hunt_logs_module,
 )
 from .routes import (
     logs as _logs_module,
@@ -82,6 +86,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(_orchestrator_module.router)
     app.include_router(_resumes_module.router)
     app.include_router(_collection_module.router)
+    app.include_router(_hunt_logs_module.router)
     app.include_router(_logs_module.router)
     app.include_router(_matching_module.router)
     app.include_router(_candidate_profile_module.router)
@@ -144,6 +149,8 @@ def create_app(
     )
 
     repo = repository or JobHuntRepository(Path("data/jobhunt.db"))
+    if repository is None:
+        run_startup_maintenance(repo.db_path, retention_days=20)
     db_path = Path(getattr(repo, "_db_path", Path("data/jobhunt.db")))
     profile_service = service or SearchProfileService(
         db_path=db_path, max_profiles=MAX_SEARCH_PROFILES
