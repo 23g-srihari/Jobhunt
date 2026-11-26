@@ -1,7 +1,7 @@
 """Automated tests for bounded crawl scheduler with slot jitter and blackout rules."""
 
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 from jobhunt_api.modules.collection.scheduler import (
     BoundedCollectionScheduler,
@@ -140,3 +140,22 @@ def test_already_running_guard_prevents_concurrent_runs() -> None:
 
     scheduler.mark_failed()
     assert scheduler.state.is_running is False
+
+
+def test_scheduler_respects_regional_timezone_for_slots_and_blackout() -> None:
+    """Slots and blackouts evaluate in the injected regional timezone, not UTC."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    # 16:15 IST is 10:45 UTC (afternoon blackout in IST, active in UTC)
+    ist_blackout = datetime(2026, 11, 15, 16, 15, tzinfo=ist)
+    scheduler = BoundedCollectionScheduler(
+        clock=lambda: ist_blackout,
+        jitter_calculator=lambda _slot: 0,
+    )
+    decision_blackout = scheduler.evaluate(ist_blackout)
+    assert decision_blackout.action == SchedulerAction.SKIP_BLACKOUT
+
+    # 09:05 IST triggers 09:00 regional slot (not 03:35 UTC night blackout)
+    ist_morning = datetime(2026, 11, 15, 9, 5, tzinfo=ist)
+    decision_morning = scheduler.evaluate(ist_morning)
+    assert decision_morning.action == SchedulerAction.RUN_NOW
+    assert decision_morning.slot_id == "2026-11-15:09:00"

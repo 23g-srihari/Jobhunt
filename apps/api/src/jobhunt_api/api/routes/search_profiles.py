@@ -11,7 +11,10 @@ from ...modules.collection.contracts import (
     SearchProfileResponse,
     SearchProfileUpdate,
 )
-from ...modules.collection.profiles.service import SearchProfileService
+from ...modules.collection.profiles.service import (
+    ProfileLimitExceededError,
+    SearchProfileService,
+)
 
 router = APIRouter(prefix="/api/search-profiles", tags=["search-profiles"])
 
@@ -35,6 +38,10 @@ def create_search_profile(
     """Create a new job search profile with keywords and location preferences."""
     try:
         return service.create_profile(profile)
+    except ProfileLimitExceededError as error:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST, detail=str(error)
+        ) from error
     except ValueError as error:
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT, detail=str(error)

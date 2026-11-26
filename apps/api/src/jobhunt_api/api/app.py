@@ -25,7 +25,10 @@ from ..modules.collection.planning import (
     CollectionStateStore,
     InMemoryCollectionStateStore,
 )
-from ..modules.collection.profiles.service import SearchProfileService
+from ..modules.collection.profiles.service import (
+    MAX_SEARCH_PROFILES,
+    SearchProfileService,
+)
 from ..modules.collection.storage import JobHuntRepository
 from ..modules.matching import (
     JobMatchingBatchEngine,
@@ -140,10 +143,13 @@ def create_app(
         allow_headers=["*"],
     )
 
-    profile_service = service or SearchProfileService()
+    repo = repository or JobHuntRepository(Path("data/jobhunt.db"))
+    db_path = Path(getattr(repo, "_db_path", Path("data/jobhunt.db")))
+    profile_service = service or SearchProfileService(
+        db_path=db_path, max_profiles=MAX_SEARCH_PROFILES
+    )
     state_store = collection_state_store or InMemoryCollectionStateStore()
     broadcaster = log_broadcaster or LogEventBroadcaster()
-    repo = repository or JobHuntRepository(Path("data/jobhunt.db"))
     cand_service = candidate_service or CandidateProfileService(
         db_path=Path("data/jobhunt.db")
     )

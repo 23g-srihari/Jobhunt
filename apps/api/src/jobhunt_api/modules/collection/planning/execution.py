@@ -49,12 +49,15 @@ class PlannedCollectionService:
         run_id: str | None = None,
         results_wanted: int = 20,
         fetch_descriptions: bool = False,
+        should_stop: Callable[[], bool] | None = None,
     ) -> PlannedCollectionResult:
-        """Execute every planned unit and deduplicate the pooled jobs."""
+        """Execute planned units until complete or stopped, then deduplicate."""
         effective_run_id = run_id or plan.run_id
         unit_outcomes: list[PlannedUnitOutcome] = []
         collected_jobs: list[DiscoveredJobPosting] = []
         for planned_unit in plan.units:
+            if should_stop is not None and should_stop():
+                break
             outcome = self._execute_unit(
                 planned_unit,
                 run_id=effective_run_id,

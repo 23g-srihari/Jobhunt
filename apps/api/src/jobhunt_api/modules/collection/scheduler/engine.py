@@ -1,7 +1,7 @@
 """Bounded scheduler engine with jitter, blackout enforcement, and catch-up rules."""
 
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from .blackout import (
     get_slot_deadline,
@@ -25,6 +25,11 @@ DEFAULT_SLOTS = (
 )
 
 
+def _ensure_aware(dt: datetime) -> datetime:
+    """Attach the host's local timezone when a naive datetime is supplied."""
+    return dt if dt.tzinfo is not None else dt.astimezone()
+
+
 def build_slot_id(slot_dt: datetime) -> str:
     """Return deterministic slot identifier (YYYY-MM-DD:HH:MM)."""
     return f"{slot_dt.strftime('%Y-%m-%d')}:{slot_dt.strftime('%H:%M')}"
@@ -43,7 +48,7 @@ class BoundedCollectionScheduler:
     ) -> None:
         self._state = state or SchedulerState()
         self._slots = slots
-        self._clock = clock or (lambda: datetime.now(UTC))
+        self._clock = clock or (lambda: datetime.now().astimezone())
         self._jitter_calculator = jitter_calculator or calculate_slot_jitter_seconds
 
     @property
@@ -52,8 +57,8 @@ class BoundedCollectionScheduler:
         return self._state
 
     def evaluate(self, current_time: datetime | None = None) -> SchedulerDecision:
-        """Evaluate current time and decide the next scheduler action."""
-        now = (current_time or self._clock()).astimezone(UTC)
+        """Evaluate current regional time and decide the next scheduler action."""
+        now = _ensure_aware(current_time or self._clock())
 
         if self._state.is_running:
             return SchedulerDecision(
@@ -85,7 +90,7 @@ class BoundedCollectionScheduler:
             update={
                 "is_running": False,
                 "last_completed_slot_id": slot_id,
-                "last_run_at": self._clock().astimezone(UTC),
+                "last_run_at": _ensure_aware(self._clock()),
             }
         )
 
@@ -94,7 +99,7 @@ class BoundedCollectionScheduler:
         self._state = self._state.model_copy(update={"is_running": False})
 
     def _evaluate_slots(self, now: datetime) -> SchedulerDecision:
-        """Evaluate daily slots against current time."""
+        """Evaluate daily slots against current regional time."""
         past_slots: list[tuple[datetime, datetime, datetime, str]] = []
         future_slots: list[tuple[datetime, datetime, datetime, str]] = []
 

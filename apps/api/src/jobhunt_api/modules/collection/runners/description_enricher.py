@@ -65,58 +65,57 @@ class JobDescriptionEnricher:
         *,
         limit: int | None = None,
         batch_size: int = 10,
+        should_stop: Callable[[], bool] | None = None,
     ) -> EnrichmentRunReport:
-        """Enrich all or bounded jobs that are missing full descriptions."""
+        """Enrich all or bounded jobs missing descriptions unless stopped."""
         start_ts = self._clock_fn()
-        total_checked = 0
-        enriched_count = 0
-        unavailable_count = 0
-        failed_count = 0
+        counts = {"checked": 0, "enriched": 0, "unavailable": 0, "failed": 0}
         seen_job_ids: set[str] = set()
 
-        while True:
-            remaining = (limit - total_checked) if limit is not None else batch_size
+        while not (should_stop and should_stop()):
+            remaining = (limit - counts["checked"]) if limit is not None else batch_size
             if remaining <= 0:
                 break
-
-            current_chunk_size = min(batch_size, remaining)
-            all_pending = self._repo.get_pending_description_jobs(
-                limit=current_chunk_size * 2
-            )
-            jobs_to_enrich = [
-                j for j in all_pending if str(j["job_id"]) not in seen_job_ids
-            ][:current_chunk_size]
-
-            if not jobs_to_enrich:
+            chunk_size = min(batch_size, remaining)
+            pending = self._repo.get_pending_description_jobs(limit=chunk_size * 2)
+            batch = [j for j in pending if str(j["job_id"]) not in seen_job_ids][
+                :chunk_size
+            ]
+            if not batch:
                 break
-
-            for job in jobs_to_enrich:
-                job_id = str(job["job_id"])
-                seen_job_ids.add(job_id)
-
-                if total_checked > 0:
-                    delay = self._jitter_fn()
-                    if delay > 0.0:
-                        self._sleep_fn(delay)
-
+            for job in batch:
+                if should_stop and should_stop():
+                    break
+                seen_job_ids.add(str(job["job_id"]))
+                if counts["checked"] > 0 and not self._wait_with_stop(should_stop):
+                    break
                 outcome = self._enrich_single_job(job)
-                total_checked += 1
+                counts["checked"] += 1
+                counts[outcome] += 1
 
-                if outcome == "enriched":
-                    enriched_count += 1
-                elif outcome == "unavailable":
-                    unavailable_count += 1
-                else:
-                    failed_count += 1
-
-        duration = round(self._clock_fn() - start_ts, 2)
         return EnrichmentRunReport(
-            total_checked=total_checked,
-            enriched_count=enriched_count,
-            unavailable_count=unavailable_count,
-            failed_count=failed_count,
-            duration_seconds=duration,
+            total_checked=counts["checked"],
+            enriched_count=counts["enriched"],
+            unavailable_count=counts["unavailable"],
+            failed_count=counts["failed"],
+            duration_seconds=round(self._clock_fn() - start_ts, 2),
         )
+
+    def _wait_with_stop(self, should_stop: Callable[[], bool] | None) -> bool:
+        delay = self._jitter_fn()
+        if delay <= 0.0:
+            return not (should_stop and should_stop())
+        if self._sleep_fn is time.sleep and should_stop is not None:
+            remaining = delay
+            while remaining > 0.0:
+                if should_stop():
+                    return False
+                step = min(0.25, remaining)
+                self._sleep_fn(step)
+                remaining -= step
+            return not should_stop()
+        self._sleep_fn(delay)
+        return not (should_stop and should_stop())
 
     def _enrich_single_job(self, job: dict[str, object]) -> str:
         job_id = str(job["job_id"])
@@ -140,7 +139,7 @@ class JobDescriptionEnricher:
 
             self._repo.update_job_description(job_id, None, status="UNAVAILABLE")
             self._emit_log(
-                "WARN",
+                "WARNING",
                 f"Job '{role}' expired or unavailable. Marked UNAVAILABLE.",
             )
             return "unavailable"

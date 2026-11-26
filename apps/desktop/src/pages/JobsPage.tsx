@@ -5,11 +5,11 @@ import {
   alpha,
   Chip,
   Button,
-  Snackbar,
   Alert,
 } from '@mui/material';
 import WorkIcon from '@mui/icons-material/Work';
 import AppLayout from '@/components/layout/AppLayout';
+import NotificationSnackbar from '@/components/common/NotificationSnackbar';
 import { Job, JobStatus } from '@/types/job';
 import { getStatusConfig } from '@/constants/jobs';
 import { matchingService } from '@/services';
@@ -381,21 +381,12 @@ export default function JobsPage() {
         />
 
         {/* Local Notification Toast */}
-        <Snackbar
+        <NotificationSnackbar
           open={toast.open}
-          autoHideDuration={3000}
+          message={toast.message}
+          severity={toast.severity}
           onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-          anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        >
-          <Alert
-            onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-            severity={toast.severity}
-            variant="filled"
-            sx={{ width: '100%' }}
-          >
-            {toast.message}
-          </Alert>
-        </Snackbar>
+        />
       </Box>
     </AppLayout>
   );

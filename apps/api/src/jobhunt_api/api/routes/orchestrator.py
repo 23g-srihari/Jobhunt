@@ -8,12 +8,17 @@ from pydantic import BaseModel
 
 from ...modules.collection.orchestrator import (
     BlackoutBlockedError,
+    ConfigurationLimitExceededError,
     CrawlRunOutcome,
     MasterCollectionOrchestrator,
     NoActiveBatchesError,
     NoResumesConfiguredError,
     OrchestratorBusyError,
     SchedulerControlResponse,
+)
+from ...modules.collection.orchestrator.validators import (
+    inspect_readiness,
+    validate_pipeline_preconditions,
 )
 from ...modules.collection.runners import EnrichmentRunReport
 from ...modules.collection.storage import JobHuntRepository
@@ -53,15 +58,21 @@ RepositoryDep = Annotated[JobHuntRepository, Depends(get_repository)]
 ResumeManagerDep = Annotated[ResumeStorageManager, Depends(get_resume_manager)]
 
 
-def _verify_can_start(resume_mgr: ResumeStorageManager) -> None:
-    if not resume_mgr.has_any_resumes():
+def _verify_pipeline_readiness(
+    orchestrator: MasterCollectionOrchestrator,
+    resume_mgr: ResumeStorageManager,
+) -> None:
+    try:
+        validate_pipeline_preconditions(resume_mgr, orchestrator._profile_service)
+    except (
+        NoResumesConfiguredError,
+        NoActiveBatchesError,
+        ConfigurationLimitExceededError,
+    ) as exc:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
-            detail=(
-                "Cannot start collection: upload at least 1 "
-                "valid markdown resume first."
-            ),
-        )
+            detail=str(exc),
+        ) from exc
 
 
 @router.get(
@@ -74,17 +85,10 @@ def get_start_readiness(
     orchestrator: OrchestratorDep,
     resume_mgr: ResumeManagerDep,
 ) -> StartReadinessResponse:
-    """Inspect whether the minimum preconditions for starting are met."""
-    resumes_count = len(resume_mgr.list_resumes().resumes)
-    active_profiles = orchestrator._profile_service.list_profiles(active_only=True)
-    batches_count = sum(len(p.keywords_list) for p in active_profiles)
-
-    missing: list[str] = []
-    if resumes_count == 0:
-        missing.append("At least 1 markdown resume is required.")
-    if batches_count == 0:
-        missing.append("At least 1 active search batch with location is required.")
-
+    """Inspect whether 1-4 resumes and 1-5 target roles are configured."""
+    resumes_count, _, batches_count, missing = inspect_readiness(
+        resume_mgr, orchestrator._profile_service
+    )
     return StartReadinessResponse(
         can_start=len(missing) == 0,
         total_resumes=resumes_count,
@@ -108,7 +112,7 @@ async def run_collection_now(
     results_wanted: int = Query(default=20, ge=1, le=100),
 ) -> CrawlRunOutcome:
     """Run full collection sweep with duplicate check, logging, and SQLite save."""
-    _verify_can_start(resume_mgr)
+    _verify_pipeline_readiness(orchestrator, resume_mgr)
     try:
         return await orchestrator.run_collection(
             ignore_blackout=ignore_blackout,
@@ -124,7 +128,11 @@ async def run_collection_now(
             status_code=HTTPStatus.FORBIDDEN,
             detail=str(exc),
         ) from exc
-    except (NoActiveBatchesError, NoResumesConfiguredError) as exc:
+    except (
+        NoActiveBatchesError,
+        NoResumesConfiguredError,
+        ConfigurationLimitExceededError,
+    ) as exc:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail=str(exc),
@@ -142,7 +150,7 @@ async def start_scheduler_loop(
     resume_mgr: ResumeManagerDep,
 ) -> SchedulerControlResponse:
     """Enable daily crawl loop respecting blackouts and jitter."""
-    _verify_can_start(resume_mgr)
+    _verify_pipeline_readiness(orchestrator, resume_mgr)
     return await orchestrator.start_scheduler()
 
 

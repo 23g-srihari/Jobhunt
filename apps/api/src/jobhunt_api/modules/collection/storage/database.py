@@ -38,6 +38,17 @@ CREATE TABLE IF NOT EXISTS logs (
     message TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS search_profiles (
+    profile_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    keywords_json TEXT NOT NULL,
+    location TEXT NOT NULL,
+    country_code TEXT NOT NULL DEFAULT 'india',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS resumes (
     slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 4),
     custom_name TEXT NOT NULL,

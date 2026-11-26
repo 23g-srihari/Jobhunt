@@ -48,11 +48,21 @@ export function toFrontendTargetRole(profile: BackendSearchProfile): TargetRoleI
 }
 
 export function toBackendSearchProfilePayload(item: Partial<TargetRoleItem>): SearchProfilePayload {
-  const kwString = (item.keywords || []).filter(Boolean).join(', ') || item.role || 'Software Engineer';
+  const cleanKeywords = (item.keywords || []).map((k) => k.trim()).filter(Boolean);
+  const kwString = cleanKeywords.join(', ') || (item.role || '').trim();
+  const cleanLocation = (item.location || item.locations?.[0] || '').trim();
+
+  if (!kwString) {
+    throw new Error('At least 1 target keyword is required.');
+  }
+  if (!cleanLocation) {
+    throw new Error('Target location is required.');
+  }
+
   return {
-    name: item.role || 'Target Role',
+    name: (item.role || kwString).trim(),
     keywords_list: [{ keywords: kwString }],
-    location: item.location || 'Bengaluru',
+    location: cleanLocation,
     country_code: 'india',
     active: true,
   };

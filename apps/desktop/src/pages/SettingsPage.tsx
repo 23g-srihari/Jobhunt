@@ -8,7 +8,6 @@ import {
   Autocomplete,
   InputAdornment,
   IconButton,
-  Snackbar,
   Alert,
   createFilterOptions,
 } from '@mui/material';
@@ -28,6 +27,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import CheckIcon from '@mui/icons-material/Check';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import AppLayout from '@/components/layout/AppLayout';
+import NotificationSnackbar from '@/components/common/NotificationSnackbar';
 import {
   matchingService,
   MatchingSettings,
@@ -1197,28 +1197,12 @@ export default function SettingsPage() {
         </Box>
 
         {/* Feedback Snackbar (Center Only) */}
-        <Snackbar
+        <NotificationSnackbar
           open={Boolean(feedback)}
-          autoHideDuration={3500}
+          message={feedback?.message ?? ''}
+          severity={feedback?.severity ?? 'info'}
           onClose={() => setFeedback(null)}
-          anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
-        >
-          {feedback ? (
-            <Alert
-              onClose={() => setFeedback(null)}
-              severity={feedback.severity}
-              sx={{
-                backgroundColor: '#1E1E1E',
-                color: '#FFFFFF',
-                border: '1px solid #333333',
-                fontFamily: "'JetBrains Mono', monospace",
-                fontSize: '0.8rem',
-              }}
-            >
-              {feedback.message}
-            </Alert>
-          ) : undefined}
-        </Snackbar>
+        />
       </Box>
     </AppLayout>
   );

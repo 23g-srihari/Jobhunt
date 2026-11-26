@@ -1,9 +1,10 @@
 """Automated tests for master orchestrator switch, concurrency lock, and routes."""
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 from pydantic import HttpUrl
@@ -38,14 +39,23 @@ from jobhunt_api.modules.resumes import ResumeStorageManager
 class FakeCollector(JobSource):
     """Stub collector producing predictable jobs for orchestration tests."""
 
-    def __init__(self, source_name: JobSourceName = JobSourceName.LINKEDIN) -> None:
+    def __init__(
+        self,
+        source_name: JobSourceName = JobSourceName.LINKEDIN,
+        on_collect: Callable[[JobSearchRequest], None] | None = None,
+    ) -> None:
         self._source_name = source_name
+        self._on_collect = on_collect
+        self.calls: list[str] = []
 
     @property
     def source_name(self) -> JobSourceName:
         return self._source_name
 
     def collect_jobs(self, search_request: JobSearchRequest) -> JobCollectionResult:
+        self.calls.append(search_request.role)
+        if self._on_collect is not None:
+            self._on_collect(search_request)
         url = f"https://www.linkedin.com/jobs/view/{search_request.role[:8]}"
         job = DiscoveredJobPosting(
             job_id=build_job_identifier(self._source_name, url),
@@ -68,6 +78,7 @@ def _build_test_orchestrator(
     clock: datetime | None = None,
     profiles: Sequence[SearchProfile] = (),
     with_resume: bool = True,
+    collector: JobSource | None = None,
 ) -> tuple[MasterCollectionOrchestrator, JobHuntRepository, ResumeStorageManager]:
     db_file = tmp_path / "jobhunt.db"
     init_database(db_file)
@@ -81,7 +92,7 @@ def _build_test_orchestrator(
         )
 
     state_store = InMemoryCollectionStateStore()
-    profile_service = SearchProfileService()
+    profile_service = SearchProfileService(db_path=db_file)
     for profile in profiles:
         profile_service.create_profile(profile)
 
@@ -89,14 +100,14 @@ def _build_test_orchestrator(
         return clock or datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
 
     broadcaster = LogEventBroadcaster()
-    collector = FakeCollector()
+    active_collector = collector or FakeCollector()
 
     orchestrator = MasterCollectionOrchestrator(
         OrchestratorComponents(
             repository=repo,
             state_store=state_store,
             profile_service=profile_service,
-            collectors=(collector,),
+            collectors=(active_collector,),
             broadcaster=broadcaster,
             scheduler=BoundedCollectionScheduler(clock=eval_clock),
             clock=eval_clock,
@@ -136,6 +147,237 @@ def test_start_readiness_endpoint(tmp_path: Path) -> None:
         "At least 1 active search batch with location is required."
         in data2["missing_requirements"]
     )
+
+
+def test_scheduler_start_requires_active_target_role_and_supports_stop(
+    tmp_path: Path,
+) -> None:
+    """POST /api/scheduler/start validates target roles; starts/stops cleanly."""
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path,
+        clock=datetime(2026, 11, 15, 16, 30, tzinfo=UTC),  # quiet blackout window
+    )
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
+    client = TestClient(app)
+
+    # Without any target role configured, start fails cleanly with 400
+    r_missing = client.post("/api/scheduler/start")
+    assert r_missing.status_code == 400
+    assert "search batches" in r_missing.json()["detail"].lower()
+
+    # Add active target role and verify scheduler starts and stops cleanly
+    orchestrator._profile_service.create_profile(
+        SearchProfile(
+            name="Backend Python",
+            keywords_list=(SearchKeywords(keywords="Python, FastAPI"),),
+            location="Bengaluru",
+        )
+    )
+    r_start = client.post("/api/scheduler/start")
+    assert r_start.status_code == 200
+    assert r_start.json()["active"] is True
+
+    r_stop = client.post("/api/scheduler/stop")
+    assert r_stop.status_code == 200
+    assert r_stop.json()["active"] is False
+
+
+def test_limits_allow_up_to_four_resumes_and_five_target_roles_only(
+    tmp_path: Path,
+) -> None:
+    """Readiness and hunt accept 4 resumes / 5 roles and reject counts above cap."""
+    profiles = [
+        SearchProfile(
+            name=f"Role {i + 1}",
+            keywords_list=(SearchKeywords(keywords=f"Python{i + 1}"),),
+            location="Bengaluru",
+        )
+        for i in range(5)
+    ]
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path,
+        profiles=profiles,
+        clock=datetime(2026, 11, 15, 16, 30, tzinfo=UTC),
+    )
+    for slot in (2, 3, 4):
+        resume_mgr.save_resume(slot, f"Resume {slot}", f"# Experience {slot} years")
+
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
+    client = TestClient(app)
+
+    ready = client.get("/api/system/readiness")
+    assert ready.status_code == 200
+    assert ready.json()["can_start"] is True
+    assert ready.json()["total_resumes"] == 4
+
+    # Adding a 6th active target role directly violates max 5 limit
+    orchestrator._profile_service.create_profile(
+        SearchProfile(
+            name="Role 6",
+            keywords_list=(SearchKeywords(keywords="Go"),),
+            location="Remote",
+        )
+    )
+    over_roles = client.get("/api/system/readiness")
+    assert over_roles.json()["can_start"] is False
+    assert any("Maximum 5" in m for m in over_roles.json()["missing_requirements"])
+
+    r_start = client.post("/api/scheduler/start")
+    assert r_start.status_code == 400
+    assert "Maximum 5" in r_start.json()["detail"]
+
+    r_collect = client.post("/api/collect/run?ignore_blackout=true")
+    assert r_collect.status_code == 400
+    assert "Maximum 5" in r_collect.json()["detail"]
+
+
+def test_readiness_rejects_over_four_resumes(tmp_path: Path) -> None:
+    """If DB contains > 4 resumes, readiness and HUNT fail cleanly with error."""
+    profile = SearchProfile(
+        name="Backend Python",
+        keywords_list=(SearchKeywords(keywords="Python"),),
+        location="Bengaluru",
+    )
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path, profiles=(profile,)
+    )
+    mock_listing = MagicMock()
+    mock_listing.resumes = [MagicMock() for _ in range(5)]
+    mock_listing.can_start_collection = True
+    resume_mgr.list_resumes = MagicMock(return_value=mock_listing)  # type: ignore[method-assign]
+
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
+    client = TestClient(app)
+
+    ready = client.get("/api/system/readiness").json()
+    assert ready["can_start"] is False
+    assert any("Maximum 4" in m for m in ready["missing_requirements"])
+    assert client.post("/api/scheduler/start").status_code == 400
+    assert client.post("/api/collect/run?ignore_blackout=true").status_code == 400
+
+
+def test_inactive_target_roles_count_as_zero_for_hunt(tmp_path: Path) -> None:
+    """Only active target roles satisfy the >= 1 requirement to start HUNT."""
+    inactive = SearchProfile(
+        name="Paused Search",
+        keywords_list=(SearchKeywords(keywords="Python"),),
+        location="Bengaluru",
+        active=False,
+    )
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path, profiles=(inactive,)
+    )
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
+    client = TestClient(app)
+
+    assert client.get("/api/system/readiness").json()["can_start"] is False
+    assert client.post("/api/scheduler/start").status_code == 400
+    assert client.post("/api/collect/run?ignore_blackout=true").status_code == 400
+
+
+def test_mid_sweep_halts_immediately_when_resumes_deleted(tmp_path: Path) -> None:
+    """Deleting the last resume mid-sweep stops remaining units & saves 0 jobs."""
+    profiles = [
+        SearchProfile(
+            name="Role One",
+            keywords_list=(SearchKeywords(keywords="Python"),),
+            location="Bengaluru",
+        ),
+        SearchProfile(
+            name="Role Two",
+            keywords_list=(SearchKeywords(keywords="FastAPI"),),
+            location="Pune",
+        ),
+    ]
+    holder: dict[str, ResumeStorageManager] = {}
+
+    def _delete_resume_during_unit1(_: JobSearchRequest) -> None:
+        holder["mgr"].delete_resume(1)
+
+    collector = FakeCollector(on_collect=_delete_resume_during_unit1)
+    orchestrator, repo, resume_mgr = _build_test_orchestrator(
+        tmp_path, profiles=profiles, collector=collector
+    )
+    holder["mgr"] = resume_mgr
+
+    app = create_app(
+        orchestrator=orchestrator, repository=repo, resume_manager=resume_mgr
+    )
+    client = TestClient(app)
+
+    res = client.post("/api/collect/run?ignore_blackout=true")
+    assert res.status_code == 400
+    assert "at least 1 valid markdown resume" in res.json()["detail"]
+    assert len(collector.calls) == 1
+    assert repo.get_jobs(limit=10) == []
+
+
+def test_mid_sweep_halts_and_stops_scheduler_when_target_roles_deleted(
+    tmp_path: Path,
+) -> None:
+    """Deleting all target roles mid-slot halts units, skips match, stops scheduler."""
+    profiles = [
+        SearchProfile(
+            name="Role One",
+            keywords_list=(SearchKeywords(keywords="Python"),),
+            location="Bengaluru",
+        ),
+        SearchProfile(
+            name="Role Two",
+            keywords_list=(SearchKeywords(keywords="FastAPI"),),
+            location="Pune",
+        ),
+    ]
+    svc_holder: dict[str, SearchProfileService] = {}
+
+    def _delete_roles_during_unit1(_: JobSearchRequest) -> None:
+        for prof in svc_holder["svc"].list_profiles(active_only=False):
+            svc_holder["svc"].delete_profile(prof.profile_id)
+
+    collector = FakeCollector(on_collect=_delete_roles_during_unit1)
+    orchestrator, repo, _ = _build_test_orchestrator(
+        tmp_path, profiles=profiles, collector=collector
+    )
+    svc_holder["svc"] = orchestrator._profile_service
+    mock_matcher = MagicMock()
+    orchestrator._matching_engine = mock_matcher
+
+    async def _run_slot() -> None:
+        await orchestrator._run_slot_pipeline("slot-1200")
+
+    asyncio.run(_run_slot())
+
+    assert len(collector.calls) == 1
+    assert orchestrator._stop_event.is_set() is True
+    assert repo.get_jobs(limit=10) == []
+    mock_matcher.run_batch.assert_not_called()
+    logs = repo.get_recent_logs(limit=10)
+    assert any("Scheduler stopped:" in str(log["message"]) for log in logs)
+
+
+def test_stop_scheduler_signals_matching_engine_stop(tmp_path: Path) -> None:
+    """Stopping scheduler invokes matching_engine.request_stop() if running."""
+    orchestrator, _, _ = _build_test_orchestrator(tmp_path)
+    mock_engine = MagicMock()
+    mock_engine.is_running = True
+    orchestrator._matching_engine = mock_engine
+
+    async def _test() -> None:
+        await orchestrator.start_scheduler()
+        res = await orchestrator.stop_scheduler()
+        assert res.active is False
+        assert orchestrator._stop_event.is_set() is True
+        mock_engine.request_stop.assert_called_once()
+
+    asyncio.run(_test())
 
 
 def test_run_now_fails_fast_if_no_resume_configured(tmp_path: Path) -> None:

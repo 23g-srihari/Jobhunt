@@ -49,6 +49,7 @@ export default function TargetSearchRolesSection({
   const [keywordInput, setKeywordInput] = useState('');
   const [formLocation, setFormLocation] = useState('');
   const [formIsRemote, setFormIsRemote] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const handleOpenAdd = () => {
     if (roles.length >= MAX_SLOTS) return;
@@ -58,6 +59,7 @@ export default function TargetSearchRolesSection({
     setKeywordInput('');
     setFormLocation('');
     setFormIsRemote(false);
+    setFormError(null);
     setDrawerOpen(true);
   };
 
@@ -74,6 +76,7 @@ export default function TargetSearchRolesSection({
     setKeywordInput('');
     setFormLocation(item.location || (item.locations && item.locations[0]) || '');
     setFormIsRemote(Boolean(item.isRemote));
+    setFormError(null);
     setDrawerOpen(true);
   };
 
@@ -84,11 +87,18 @@ export default function TargetSearchRolesSection({
     const updated = Array.from(new Set([...formKeywords, ...parts]));
     setFormKeywords(updated.slice(0, MAX_KEYWORDS_PER_SLOT));
     setKeywordInput('');
+    setFormError(null);
   };
 
   const handleRemoveKeyword = (indexToRemove: number) => {
     setFormKeywords(formKeywords.filter((_, idx) => idx !== indexToRemove));
   };
+
+  const pendingKeywordCount =
+    formKeywords.length +
+    (keywordInput.trim() ? keywordInput.split(',').filter((s) => s.trim()).length : 0);
+  const hasLocation = formLocation.trim().length > 0;
+  const canSaveSlot = pendingKeywordCount > 0 && hasLocation;
 
   const handleSave = () => {
     let currentKws = [...formKeywords];
@@ -97,10 +107,13 @@ export default function TargetSearchRolesSection({
       currentKws = Array.from(new Set([...currentKws, ...parts])).slice(0, MAX_KEYWORDS_PER_SLOT);
     }
 
-    if (currentKws.length === 0 && !formLocation.trim()) return;
-
     const trimmedLocation = formLocation.trim();
-    const primaryRole = currentKws.join(', ') || 'Target Role';
+    if (currentKws.length === 0 || !trimmedLocation) {
+      setFormError('Both target location and at least 1 keyword are required.');
+      return;
+    }
+
+    const primaryRole = currentKws.join(', ');
 
     if (editingRole) {
       const updated = roles.map((r) =>
@@ -110,25 +123,29 @@ export default function TargetSearchRolesSection({
               role: primaryRole,
               keywords: currentKws,
               location: trimmedLocation,
-              locations: trimmedLocation ? [trimmedLocation] : [],
+              locations: [trimmedLocation],
               isRemote: formIsRemote,
             }
           : r
       );
       onRolesChange(updated);
     } else {
-      if (roles.length >= MAX_SLOTS) return;
+      if (roles.length >= MAX_SLOTS) {
+        setFormError(`Maximum ${MAX_SLOTS} Target Roles & Locations allowed.`);
+        return;
+      }
       const newRole: TargetRoleItem = {
         id: Date.now().toString(),
         role: primaryRole,
         keywords: currentKws,
         location: trimmedLocation,
-        locations: trimmedLocation ? [trimmedLocation] : [],
+        locations: [trimmedLocation],
         isRemote: formIsRemote,
       };
       onRolesChange([...roles, newRole]);
     }
 
+    setFormError(null);
     setDrawerOpen(false);
   };
 
@@ -256,7 +273,7 @@ export default function TargetSearchRolesSection({
                   lineHeight: 1.5,
                 }}
               >
-                No target roles or locations configured yet. Add your target keywords and locations to enable AI matching for the best job recommendations.
+                No target roles or locations configured yet. Add at least 1 target card (max 5) to enable automated HUNT collection.
               </Typography>
 
               <Button
@@ -631,14 +648,17 @@ export default function TargetSearchRolesSection({
                   display: 'block',
                 }}
               >
-                TARGET LOCATION (1 LOCATION)
+                TARGET LOCATION (REQUIRED)
               </Typography>
             </Box>
             <TextField
               fullWidth
               size="small"
               value={formLocation}
-              onChange={(e) => setFormLocation(e.target.value)}
+              onChange={(e) => {
+                setFormLocation(e.target.value);
+                setFormError(null);
+              }}
               placeholder="e.g. San Francisco, CA (or Bengaluru, India)"
               sx={{
                 '& .MuiOutlinedInput-root': {
@@ -677,7 +697,10 @@ export default function TargetSearchRolesSection({
                 size="small"
                 value={keywordInput}
                 disabled={formKeywords.length >= MAX_KEYWORDS_PER_SLOT}
-                onChange={(e) => setKeywordInput(e.target.value)}
+                onChange={(e) => {
+                  setKeywordInput(e.target.value);
+                  setFormError(null);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
@@ -775,6 +798,15 @@ export default function TargetSearchRolesSection({
             />
           </Box>
 
+          {formError && (
+            <Typography
+              variant="caption"
+              sx={{ color: 'error.main', fontFamily: "'JetBrains Mono'", fontWeight: 700 }}
+            >
+              {formError}
+            </Typography>
+          )}
+
           <Box sx={{ display: 'flex', gap: 2, mt: 2 }}>
             <Button
               fullWidth
@@ -788,7 +820,7 @@ export default function TargetSearchRolesSection({
               fullWidth
               variant="contained"
               onClick={handleSave}
-              disabled={formKeywords.length === 0 && !keywordInput.trim() && !formLocation.trim()}
+              disabled={!canSaveSlot}
               sx={{ fontWeight: 900, fontFamily: "'JetBrains Mono'" }}
             >
               SAVE SLOT

@@ -5,8 +5,6 @@ import {
   Button,
   Tabs,
   Tab,
-  Snackbar,
-  Alert,
   CircularProgress,
 } from '@mui/material';
 import DescriptionIcon from '@mui/icons-material/Description';
@@ -16,6 +14,7 @@ import PsychologyIcon from '@mui/icons-material/Psychology';
 import StarIcon from '@mui/icons-material/Star';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import AppLayout from '@/components/layout/AppLayout';
+import NotificationSnackbar from '@/components/common/NotificationSnackbar';
 import { Activity, Job, JobStatus, Referral } from '@/types/job';
 import { getStatusConfig } from '@/constants/jobs';
 import {
@@ -331,21 +330,12 @@ export default function JobDescriptionPage() {
         </Box>
       )}
 
-      <Snackbar
+      <NotificationSnackbar
         open={toast.open}
-        autoHideDuration={3000}
+        message={toast.message}
+        severity={toast.severity}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-      >
-        <Alert
-          onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-          severity={toast.severity}
-          variant="filled"
-          sx={{ width: '100%' }}
-        >
-          {toast.message}
-        </Alert>
-      </Snackbar>
+      />
     </AppLayout>
   );
 }

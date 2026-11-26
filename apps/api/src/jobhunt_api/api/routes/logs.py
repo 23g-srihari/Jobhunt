@@ -48,6 +48,7 @@ async def stream_live_logs(
     """Stream real-time crawl and scheduler events using Server-Sent Events."""
 
     async def event_generator() -> AsyncIterator[str]:
+        yield ": connected\n\n"
         async for event in broadcaster.subscribe():
             if await request.is_disconnected():
                 break

@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect } from 'react';
-import { Box, CircularProgress, Alert, Snackbar, useTheme } from '@mui/material';
+import { Box, CircularProgress, useTheme } from '@mui/material';
 import AppLayout from '@/components/layout/AppLayout';
+import NotificationSnackbar from '@/components/common/NotificationSnackbar';
 import ProfileHeader from '@/components/profile/ProfileHeader';
 import ResumeStrategyHub from '@/components/profile/ResumeStrategyHub';
 import TargetSearchRolesSection from '@/components/profile/TargetSearchRolesSection';
@@ -24,6 +25,9 @@ import {
   toFrontendTargetRole,
 } from '@/services';
 import { useUserProfile } from '@/context/UserProfileContext';
+
+const MAX_RESUMES = 4;
+const MAX_TARGET_ROLES = 5;
 
 function BlueprintGrid({ children }: { children: React.ReactNode }) {
   const theme = useTheme();
@@ -202,32 +206,36 @@ export default function ProfilePage() {
   // 4-Slot Resumes update (persists to SQLite + disk)
   const handleUpdateResume = useCallback(
     async (slot: number, updated: Partial<ResumeSlotItem>) => {
+      if (slot < 1 || slot > MAX_RESUMES) {
+        setFeedback({ message: `Maximum ${MAX_RESUMES} resume slots allowed.`, severity: 'error' });
+        return;
+      }
+
       const existing = profile.resumes.find((r) => r.slot === slot);
       const customName = updated.customName ?? existing?.customName ?? `Resume Slot ${slot}`;
       const rawMarkdown = updated.rawMarkdown ?? existing?.rawMarkdown ?? '';
       const yearsOfExperience = updated.yearsOfExperience ?? existing?.yearsOfExperience ?? 0.0;
 
-      if (rawMarkdown.trim()) {
-        try {
-          const saved = await resumeService.saveResumeJson(slot, customName, rawMarkdown, yearsOfExperience);
-          const mapped = toFrontendResumeSlot(slot, saved);
-          setProfile((prev) => ({
-            ...prev,
-            resumes: prev.resumes.map((r) => (r.slot === slot ? mapped : r)),
-          }));
-          setFeedback({ message: `Saved ${customName} to slot ${slot}`, severity: 'success' });
-          return;
-        } catch (err) {
-          console.error('Failed to save resume:', err);
-          setFeedback({ message: 'Failed to save resume', severity: 'error' });
-          return;
-        }
+      if (rawMarkdown.trim().length < 10) {
+        setFeedback({
+          message: 'Resume markdown must contain at least 10 characters.',
+          severity: 'error',
+        });
+        return;
       }
 
-      setProfile((prev) => ({
-        ...prev,
-        resumes: prev.resumes.map((r) => (r.slot === slot ? { ...r, ...updated } : r)),
-      }));
+      try {
+        const saved = await resumeService.saveResumeJson(slot, customName, rawMarkdown, yearsOfExperience);
+        const mapped = toFrontendResumeSlot(slot, saved);
+        setProfile((prev) => ({
+          ...prev,
+          resumes: prev.resumes.map((r) => (r.slot === slot ? mapped : r)),
+        }));
+        setFeedback({ message: `Saved ${customName} to slot ${slot}`, severity: 'success' });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save resume';
+        setFeedback({ message: msg, severity: 'error' });
+      }
     },
     [profile.resumes]
   );
@@ -237,7 +245,9 @@ export default function ProfilePage() {
       await resumeService.deleteResume(slot);
       setFeedback({ message: `Resume Slot ${slot} cleared`, severity: 'success' });
     } catch (err) {
-      console.warn('Resume delete notice:', err);
+      const msg = err instanceof Error ? err.message : 'Failed to clear resume';
+      setFeedback({ message: msg, severity: 'error' });
+      return;
     }
 
     setProfile((prev) => ({
@@ -276,9 +286,17 @@ export default function ProfilePage() {
     });
   }, []);
 
-  // Target Roles & Locations (Bento grid synced to search-profiles API)
+  // Target Roles & Locations (Bento grid synced to search-profiles API, max 5)
   const handleRolesChange = useCallback(
     async (newRoles: TargetRoleItem[]) => {
+      if (newRoles.length > MAX_TARGET_ROLES) {
+        setFeedback({
+          message: `Maximum ${MAX_TARGET_ROLES} Target Roles & Locations allowed.`,
+          severity: 'error',
+        });
+        return;
+      }
+
       const currentIds = new Set(newRoles.map((r) => r.id));
       const deletedRoles = profile.targetRoles.filter((r) => !currentIds.has(r.id));
 
@@ -287,26 +305,30 @@ export default function ProfilePage() {
           try {
             await searchRolesService.deleteProfile(d.id);
           } catch (err) {
-            console.warn('Failed to delete search profile:', err);
+            const msg = err instanceof Error ? err.message : 'Failed to delete search profile';
+            setFeedback({ message: msg, severity: 'error' });
+            return;
           }
         }
       }
 
       const persistedRoles: TargetRoleItem[] = [];
+      let hadError: string | null = null;
       for (const r of newRoles) {
         if (r.id && r.id.includes('-')) {
           try {
             const updated = await searchRolesService.updateProfile(r.id, r);
             persistedRoles.push(toFrontendTargetRole(updated));
-          } catch {
+          } catch (err) {
+            hadError = err instanceof Error ? err.message : 'Failed to update target role';
             persistedRoles.push(r);
           }
         } else {
           try {
             const created = await searchRolesService.createProfile(r);
             persistedRoles.push(toFrontendTargetRole(created));
-          } catch {
-            persistedRoles.push(r);
+          } catch (err) {
+            hadError = err instanceof Error ? err.message : 'Failed to create target role';
           }
         }
       }
@@ -315,7 +337,11 @@ export default function ProfilePage() {
         ...prev,
         targetRoles: persistedRoles,
       }));
-      setFeedback({ message: 'Target search slots saved', severity: 'success' });
+      if (hadError) {
+        setFeedback({ message: hadError, severity: 'error' });
+      } else {
+        setFeedback({ message: 'Target search slots saved', severity: 'success' });
+      }
     },
     [profile.targetRoles]
   );
@@ -416,26 +442,12 @@ export default function ProfilePage() {
       </BlueprintGrid>
 
       {/* Persistence Feedback Toast */}
-      <Snackbar
+      <NotificationSnackbar
         open={Boolean(feedback)}
-        autoHideDuration={3000}
+        message={feedback?.message ?? ''}
+        severity={feedback?.severity ?? 'info'}
         onClose={() => setFeedback(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-      >
-        {feedback ? (
-          <Alert
-            onClose={() => setFeedback(null)}
-            severity={feedback.severity}
-            sx={{
-              backgroundColor: '#1E1E1E',
-              color: '#FFFFFF',
-              border: '1px solid #333333',
-            }}
-          >
-            {feedback.message}
-          </Alert>
-        ) : undefined}
-      </Snackbar>
+      />
     </AppLayout>
   );
 }

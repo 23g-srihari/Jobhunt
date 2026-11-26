@@ -34,6 +34,10 @@ class NoResumesConfiguredError(Exception):
     """Raised when a sweep is attempted without any configured resumes."""
 
 
+class ConfigurationLimitExceededError(Exception):
+    """Raised when resumes (>4) or active target roles (>5) exceed limits."""
+
+
 class OrchestratorRunStatus(StrEnum):
     """Execution status of an orchestration sweep."""
 

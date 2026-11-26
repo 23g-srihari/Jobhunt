@@ -1,3 +1,4 @@
+import { API_CONFIG } from '@/constants';
 import { apiRequest } from './client';
 
 export interface SourceQuarantineView {
@@ -40,6 +41,23 @@ export interface LogEventItem {
   message: string;
 }
 
+export interface StartReadinessResponse {
+  can_start: boolean;
+  total_resumes: number;
+  active_batches: number;
+  missing_requirements: string[];
+  is_bootstrap_complete: boolean;
+  scheduler_active: boolean;
+}
+
+export interface SchedulerControlResponse {
+  active: boolean;
+  current_action: string;
+  next_slot: string | null;
+  wait_seconds: number;
+  message: string;
+}
+
 export const collectionService = {
   async getSourcesStatus(): Promise<SourcesQuarantineStatusResponse> {
     return apiRequest<SourcesQuarantineStatusResponse>('/collect/sources/status');
@@ -60,5 +78,29 @@ export const collectionService = {
     const params = new URLSearchParams({ limit: String(limit) });
     if (source) params.set('source', source);
     return apiRequest<LogEventItem[]>(`/logs?${params.toString()}`);
+  },
+
+  getLogStreamUrl(): string {
+    return `${API_CONFIG.baseUrl}/logs/stream`;
+  },
+
+  async getSystemReadiness(): Promise<StartReadinessResponse> {
+    return apiRequest<StartReadinessResponse>('/system/readiness');
+  },
+
+  async getSchedulerStatus(): Promise<SchedulerControlResponse> {
+    return apiRequest<SchedulerControlResponse>('/scheduler/status');
+  },
+
+  async startScheduler(): Promise<SchedulerControlResponse> {
+    return apiRequest<SchedulerControlResponse>('/scheduler/start', {
+      method: 'POST',
+    });
+  },
+
+  async stopScheduler(): Promise<SchedulerControlResponse> {
+    return apiRequest<SchedulerControlResponse>('/scheduler/stop', {
+      method: 'POST',
+    });
   },
 };

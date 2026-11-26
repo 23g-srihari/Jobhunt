@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Box, Snackbar, useMediaQuery, useTheme } from '@mui/material';
+import { Box, useMediaQuery, useTheme } from '@mui/material';
 import AppLayout from '@/components/layout/AppLayout';
+import NotificationSnackbar from '@/components/common/NotificationSnackbar';
 import { JobSidePanel } from '@/components/jobs';
 import {
   KanbanBoard,
@@ -10,7 +11,7 @@ import {
   TelemetryBar,
 } from '@/components/dashboard';
 import { JOB_STATUSES } from '@/constants/jobs';
-import { mapDetailToJob, matchingService } from '@/services';
+import { collectionService, LogEventItem, mapDetailToJob, matchingService } from '@/services';
 import { Activity, Job, JobStatus } from '@/types/job';
 
 const KANBAN_STATUS_ORDER: JobStatus[] = [
@@ -19,6 +20,26 @@ const KANBAN_STATUS_ORDER: JobStatus[] = [
   'ACCEPTED',
   'REJECTED',
 ];
+
+const MAX_TICKER_ACTIVITIES = 25;
+
+function mapLogToActivity(item: LogEventItem, suffix = ''): Activity {
+  const lvl = (item.level || 'INFO').toUpperCase();
+  const src = (item.source || 'SYSTEM').toUpperCase();
+  let color = '#FF4D00';
+  if (lvl === 'ERROR') color = '#EF4444';
+  else if (lvl === 'WARNING' || lvl === 'WARN') color = '#F59E0B';
+  else if (src === 'ORCHESTRATOR' || src === 'AI_MATCHER' || src === 'SCHEDULER') color = '#22C55E';
+
+  return {
+    id: `${item.timestamp}::${src}::${item.message}${suffix}`,
+    type: lvl,
+    title: src,
+    date: item.timestamp,
+    description: `[${src}] ${item.message}`,
+    color,
+  };
+}
 
 function getCompanyGroupKey(job: Job): string {
   const raw = (job.company || '').trim();
@@ -68,6 +89,8 @@ export default function DashboardPage() {
 
   const [activities, setActivities] = useState<Activity[]>([]);
   const [isHunting, setIsHunting] = useState(false);
+  const [togglingHunt, setTogglingHunt] = useState(false);
+  const [schedulerHint, setSchedulerHint] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSync, setLastSync] = useState(() => new Date().toISOString());
 
@@ -85,27 +108,38 @@ export default function DashboardPage() {
     severity: 'info',
   });
 
-  const appendActivity = useCallback((description: string, color = '#FF4D00') => {
-    setActivities((prev) => [
-      ...prev.slice(-24),
-      {
-        id: `act-${Date.now()}`,
+  const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const prependActivity = useCallback((activity: Activity) => {
+    setActivities((prev) => {
+      const deduped = prev.filter((item) => item.id !== activity.id);
+      return [activity, ...deduped].slice(0, MAX_TICKER_ACTIVITIES);
+    });
+  }, []);
+
+  const appendLocalActivity = useCallback(
+    (description: string, color = '#FF4D00') => {
+      prependActivity({
+        id: `local-${Date.now()}-${description}`,
         type: 'INFO',
-        title: 'Dashboard Event',
+        title: 'DASHBOARD',
         date: new Date().toISOString(),
         description,
         color,
-      },
-    ]);
-  }, []);
+      });
+    },
+    [prependActivity]
+  );
 
   const loadDashboardData = useCallback(async (showToast = false) => {
     setRefreshing(true);
     try {
-      const [settingsRes, telemetryRes, allJobs] = await Promise.all([
+      const [settingsRes, telemetryRes, allJobs, schedulerRes, recentLogs] = await Promise.all([
         matchingService.getSettings().catch(() => null),
         matchingService.getTelemetry().catch(() => null),
         matchingService.getAllApprovedJobs(0),
+        collectionService.getSchedulerStatus().catch(() => null),
+        collectionService.getRecentLogs(MAX_TICKER_ACTIVITIES).catch(() => null),
       ]);
 
       if (settingsRes && typeof settingsRes.match_threshold === 'number') {
@@ -115,6 +149,18 @@ export default function DashboardPage() {
         setRawJobsFound(telemetryRes.raw_jobs_found);
       } else {
         setRawJobsFound(allJobs.length);
+      }
+      if (schedulerRes) {
+        setIsHunting(schedulerRes.active);
+        setSchedulerHint(schedulerRes.message || null);
+      }
+      if (recentLogs && recentLogs.length > 0) {
+        setActivities((prev) => {
+          const incoming = recentLogs.map((log) => mapLogToActivity(log));
+          const seen = new Set(incoming.map((a) => a.id));
+          const extraLocal = prev.filter((a) => !seen.has(a.id));
+          return [...incoming, ...extraLocal].slice(0, MAX_TICKER_ACTIVITIES);
+        });
       }
 
       setJobs(allJobs);
@@ -151,26 +197,114 @@ export default function DashboardPage() {
     };
   }, [loadDashboardData]);
 
-  const handleToggleHunt = () => {
-    setIsHunting((prev) => {
-      const next = !prev;
-      appendActivity(
-        next
-          ? '[AGENT] Autonomous collection sweep engaged.'
-          : '[AGENT] Collection sweep aborted by operator.'
-      );
-      setToast({
-        open: true,
-        message: next ? 'Autonomous Agent engaged.' : 'Agent hunt aborted.',
-        severity: next ? 'success' : 'info',
-      });
-      return next;
-    });
+  useEffect(() => {
+    const streamUrl = collectionService.getLogStreamUrl();
+    const eventSource = new EventSource(streamUrl);
+
+    eventSource.onmessage = (event) => {
+      try {
+        const parsed = JSON.parse(event.data) as LogEventItem;
+        if (!parsed || !parsed.message) return;
+        prependActivity(mapLogToActivity(parsed));
+
+        const src = (parsed.source || '').toUpperCase();
+        const msg = parsed.message.toLowerCase();
+
+        if (
+          (src === 'SCHEDULER' || src === 'ORCHESTRATOR') &&
+          (msg.startsWith('scheduler stopped:') || msg.startsWith('halted mid-'))
+        ) {
+          setIsHunting(false);
+          setSchedulerHint(parsed.message);
+          setToast({ open: true, message: parsed.message, severity: 'error' });
+        }
+
+        const shouldRefreshPipeline =
+          (src === 'ORCHESTRATOR' && (msg.includes('finished') || msg.includes('saved'))) ||
+          (src === 'AI_MATCHER' && (msg.includes('approved') || msg.includes('completed') || msg.includes('finished'))) ||
+          (src === 'ENRICHER' && msg.includes('enriched'));
+
+        if (shouldRefreshPipeline) {
+          if (sseRefreshTimerRef.current) {
+            clearTimeout(sseRefreshTimerRef.current);
+          }
+          sseRefreshTimerRef.current = setTimeout(() => {
+            void loadDashboardData(false);
+          }, 1200);
+        }
+      } catch {
+        // Ignore malformed or keep-alive frames
+      }
+    };
+
+    return () => {
+      if (sseRefreshTimerRef.current) {
+        clearTimeout(sseRefreshTimerRef.current);
+      }
+      eventSource.close();
+    };
+  }, [loadDashboardData, prependActivity]);
+
+  useEffect(() => {
+    if (!isHunting) return undefined;
+    const pollId = setInterval(() => {
+      void collectionService
+        .getSchedulerStatus()
+        .then((status) => {
+          setIsHunting(status.active);
+          setSchedulerHint(status.message || null);
+        })
+        .catch(() => {
+          // Keep current state across transient polling errors
+        });
+    }, 15000);
+    return () => clearInterval(pollId);
+  }, [isHunting]);
+
+  const handleToggleHunt = async () => {
+    if (togglingHunt) return;
+    setTogglingHunt(true);
+    try {
+      if (isHunting) {
+        const res = await collectionService.stopScheduler();
+        setIsHunting(res.active);
+        setSchedulerHint(res.message || null);
+        setToast({
+          open: true,
+          message: 'Agent hunt aborted cleanly.',
+          severity: 'info',
+        });
+      } else {
+        const readiness = await collectionService.getSystemReadiness();
+        if (!readiness.can_start) {
+          const reason =
+            readiness.missing_requirements.join(' ') ||
+            'Configure 1-4 resumes and 1-5 active Target Roles in Profile first.';
+          appendLocalActivity(`[READINESS] ${reason}`, '#EF4444');
+          setToast({ open: true, message: reason, severity: 'error' });
+          return;
+        }
+        const res = await collectionService.startScheduler();
+        setIsHunting(res.active);
+        setSchedulerHint(res.message || null);
+        setToast({
+          open: true,
+          message: res.message || 'Autonomous Agent engaged.',
+          severity: 'success',
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to toggle scheduler';
+      appendLocalActivity(`[SCHEDULER] ${msg}`, '#EF4444');
+      setToast({ open: true, message: msg, severity: 'error' });
+    } finally {
+      setTogglingHunt(false);
+    }
   };
 
   const handleSyncTelemetry = () => {
     void loadDashboardData(true);
-    appendActivity('[SYNC] Pipeline state refreshed from database.');
+    appendLocalActivity('[SYNC] Pipeline state refreshed from database.');
   };
 
   const handleRefresh = () => {
@@ -221,7 +355,7 @@ export default function DashboardPage() {
       );
 
       const label = JOB_STATUSES[targetStatus]?.label || targetStatus;
-      appendActivity(
+      appendLocalActivity(
         `[PIPELINE] Moved ${company} (${jobsToMove.length} role${jobsToMove.length === 1 ? '' : 's'}) -> ${label.toUpperCase()}.`
       );
       setToast({ open: true, message: `${company} moved to ${label}`, severity: 'success' });
@@ -331,10 +465,13 @@ export default function DashboardPage() {
         {/* TOP TELEMETRY BAR */}
         <TelemetryBar
           isHunting={isHunting}
+          isToggling={togglingHunt}
           onToggleHunt={handleToggleHunt}
           activities={activities}
+          statusHint={schedulerHint}
           emailSyncInfo={{ enabled: true, lastSync }}
           onSyncEmails={handleSyncTelemetry}
+          isSyncing={refreshing}
         />
 
         {/* FULL-WIDTH PIPELINE VITALS (5 CARDS) */}
@@ -367,21 +504,12 @@ export default function DashboardPage() {
         />
 
         {/* NOTIFICATION TOAST */}
-        <Snackbar
+        <NotificationSnackbar
           open={toast.open}
-          autoHideDuration={2500}
+          message={toast.message}
+          severity={toast.severity}
           onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-          anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        >
-          <Alert
-            onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-            severity={toast.severity}
-            variant="filled"
-            sx={{ width: '100%' }}
-          >
-            {toast.message}
-          </Alert>
-        </Snackbar>
+        />
       </Box>
     </AppLayout>
   );

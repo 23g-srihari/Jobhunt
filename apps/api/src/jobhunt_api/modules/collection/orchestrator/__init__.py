@@ -3,6 +3,7 @@
 from .engine import MasterCollectionOrchestrator
 from .models import (
     BlackoutBlockedError,
+    ConfigurationLimitExceededError,
     CrawlRunOutcome,
     NoActiveBatchesError,
     NoResumesConfiguredError,
@@ -14,6 +15,7 @@ from .models import (
 
 __all__ = [
     "BlackoutBlockedError",
+    "ConfigurationLimitExceededError",
     "CrawlRunOutcome",
     "MasterCollectionOrchestrator",
     "NoActiveBatchesError",
