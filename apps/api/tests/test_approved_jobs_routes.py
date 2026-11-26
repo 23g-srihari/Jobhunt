@@ -56,14 +56,19 @@ def test_env(tmp_path: Path) -> dict[str, Any]:
     }
 
 
-def _seed_job(repo: JobHuntRepository, raw_id: str) -> str:
+def _seed_job(
+    repo: JobHuntRepository,
+    raw_id: str,
+    role: str = "Backend Engineer",
+    company: str = "TechCorp",
+) -> str:
     url = f"https://example.com/job/{raw_id}"
     jid = build_job_identifier(JobSourceName.LINKEDIN, url)
     job = DiscoveredJobPosting(
         job_id=jid,
         source=JobSourceName.LINKEDIN,
-        role="Backend Engineer",
-        company="TechCorp",
+        role=role,
+        company=company,
         location="Bengaluru, India",
         job_link=HttpUrl(url),
         description="Full description text for backend engineer role " * 2,
@@ -262,9 +267,16 @@ def test_pipeline_stage_transitions_and_persistence(test_env: dict[str, Any]) ->
     )
     assert r_422.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
-    # Transition TAILORED -> APPLIED -> SCREENING -> TECHNICAL -> GHOSTED -> REJECTED
+    # Transition across all applied pipeline stages
     first_applied_at: str | None = None
-    for stage in ("APPLIED", "SCREENING", "TECHNICAL", "GHOSTED", "REJECTED"):
+    for stage in (
+        "APPLIED",
+        "SCREENING",
+        "TECHNICAL",
+        "ACCEPTED",
+        "GHOSTED",
+        "REJECTED",
+    ):
         res = client.patch(
             f"/api/matching/approved-jobs/{jid}/stage",
             json={"stage": stage},
@@ -300,6 +312,97 @@ def test_pipeline_stage_transitions_and_persistence(test_env: dict[str, Any]) ->
     assert r_reset.json()["pipeline_stage"] == "TAILORED"
     assert r_reset.json()["is_applied"] is False
     assert r_reset.json()["applied_at"] is None
+
+
+def test_accepted_stage_multi_role_and_conflict_preservation(
+    test_env: dict[str, Any],
+) -> None:
+    client: TestClient = test_env["client"]
+    repo: JobHuntRepository = test_env["repo"]
+
+    jid_one = _seed_job(repo, "651", role="Platform Engineer", company="Acme Labs")
+    jid_two = _seed_job(repo, "652", role="Systems Engineer", company="Acme Labs")
+    rec_one = ApprovedJobRecord(
+        matched_slot=1,
+        matched_name="Senior Backend",
+        score=91,
+        rationale="Strong platform background",
+        all_scores_json="[]",
+    )
+    rec_two = ApprovedJobRecord(
+        matched_slot=1,
+        matched_name="Senior Backend",
+        score=87,
+        rationale="Good systems match",
+        all_scores_json="[]",
+    )
+    repo.save_ai_evaluation_result(jid_one, "APPROVED", approved_record=rec_one)
+    repo.save_ai_evaluation_result(jid_two, "APPROVED", approved_record=rec_two)
+
+    # Move one role directly from TAILORED to ACCEPTED and the second to SCREENING
+    r_acc = client.patch(
+        f"/api/matching/approved-jobs/{jid_one}/stage",
+        json={"stage": "ACCEPTED"},
+    )
+    assert r_acc.status_code == HTTPStatus.OK
+    acc_data = r_acc.json()
+    assert acc_data["pipeline_stage"] == "ACCEPTED"
+    assert acc_data["is_applied"] is True
+    assert acc_data["applied_at"] is not None
+
+    r_scr = client.patch(
+        f"/api/matching/approved-jobs/{jid_two}/stage",
+        json={"stage": "SCREENING"},
+    )
+    assert r_scr.status_code == HTTPStatus.OK
+    assert r_scr.json()["pipeline_stage"] == "SCREENING"
+
+    # Filtering by ACCEPTED isolates the single role at that company
+    r_filter_acc = client.get("/api/matching/approved-jobs?pipeline_stage=ACCEPTED")
+    assert r_filter_acc.status_code == HTTPStatus.OK
+    assert r_filter_acc.json()["total_count"] == 1
+    assert r_filter_acc.json()["jobs"][0]["job_id"] == jid_one
+
+    # Re-evaluating must preserve ACCEPTED stage and applied_at
+    repo.save_ai_evaluation_result(jid_one, "APPROVED", approved_record=rec_one)
+    detail = client.get(f"/api/matching/approved-jobs/{jid_one}").json()
+    assert detail["pipeline_stage"] == "ACCEPTED"
+    assert detail["is_applied"] is True
+    assert detail["applied_at"] == acc_data["applied_at"]
+
+
+def test_approved_jobs_pagination_over_page_limit(test_env: dict[str, Any]) -> None:
+    client: TestClient = test_env["client"]
+    repo: JobHuntRepository = test_env["repo"]
+
+    total_seeded = 205
+    for idx in range(total_seeded):
+        jid = _seed_job(repo, f"page-{idx}", role=f"Engineer {idx}", company="ScaleCo")
+        rec = ApprovedJobRecord(
+            matched_slot=1,
+            matched_name="Backend",
+            score=70 + (idx % 31),
+            rationale="Match",
+            all_scores_json="[]",
+        )
+        repo.save_ai_evaluation_result(jid, "APPROVED", approved_record=rec)
+
+    page1 = client.get("/api/matching/approved-jobs?min_score=0&limit=200&offset=0")
+    assert page1.status_code == HTTPStatus.OK
+    d1 = page1.json()
+    assert d1["total_count"] == total_seeded
+    assert len(d1["jobs"]) == 200
+
+    page2 = client.get("/api/matching/approved-jobs?min_score=0&limit=200&offset=200")
+    assert page2.status_code == HTTPStatus.OK
+    d2 = page2.json()
+    assert d2["total_count"] == total_seeded
+    assert len(d2["jobs"]) == 5
+
+    ids_1 = {item["job_id"] for item in d1["jobs"]}
+    ids_2 = {item["job_id"] for item in d2["jobs"]}
+    assert ids_1.isdisjoint(ids_2)
+    assert len(ids_1 | ids_2) == total_seeded
 
 
 def test_approved_job_notes_persistence(test_env: dict[str, Any]) -> None:

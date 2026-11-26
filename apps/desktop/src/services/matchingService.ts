@@ -109,6 +109,19 @@ export interface JobNotesUpdateResponse {
   message: string;
 }
 
+export interface MatchingTelemetryResponse {
+  raw_jobs_found: number;
+  approved_jobs_total: number;
+  high_quality_count: number;
+  match_threshold: number;
+  tailored_count: number;
+  applied_count: number;
+  interviews_count: number;
+  accepted_count: number;
+  rejected_count: number;
+  ghosted_count: number;
+}
+
 const VALID_JOB_STATUSES: ReadonlySet<string> = new Set([
   'TAILORED',
   'APPLIED',
@@ -218,6 +231,10 @@ export const matchingService = {
     return this.getAvailableModels(refresh);
   },
 
+  async getTelemetry(): Promise<MatchingTelemetryResponse> {
+    return apiRequest<MatchingTelemetryResponse>('/matching/telemetry');
+  },
+
   async getApprovedJobs(params: {
     limit?: number;
     offset?: number;
@@ -232,6 +249,20 @@ export const matchingService = {
     if (params.pipeline_stage) query.set('pipeline_stage', params.pipeline_stage);
     if (params.matched_slot !== undefined) query.set('matched_slot', String(params.matched_slot));
     return apiRequest<ApprovedJobsListResponse>(`/matching/approved-jobs?${query.toString()}`);
+  },
+
+  async getAllApprovedJobs(minScore = 0): Promise<Job[]> {
+    const pageSize = 200;
+    const first = await this.getApprovedJobs({ limit: pageSize, offset: 0, min_score: minScore });
+    const allItems = [...first.jobs];
+    let offset = pageSize;
+    while (allItems.length < first.total_count) {
+      const page = await this.getApprovedJobs({ limit: pageSize, offset, min_score: minScore });
+      if (page.jobs.length === 0) break;
+      allItems.push(...page.jobs);
+      offset += pageSize;
+    }
+    return allItems.map(mapSummaryToJob);
   },
 
   async getApprovedJobDetail(jobId: string): Promise<ApprovedJobDetailItem> {

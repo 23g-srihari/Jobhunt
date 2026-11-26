@@ -4,39 +4,55 @@ import { Job } from '@/types/job';
 
 export interface PipelineTelemetryGridProps {
   jobs: Job[];
+  rawJobsFound?: number;
   matchThreshold?: number;
   vertical?: boolean;
 }
 
 export function PipelineTelemetryGrid({
   jobs,
+  rawJobsFound,
   matchThreshold = 70,
   vertical,
 }: PipelineTelemetryGridProps) {
   const stats = useMemo(() => {
-    const total = jobs.length;
+    const approvedTotal = jobs.length;
+    const foundTotal = Math.max(rawJobsFound ?? approvedTotal, approvedTotal);
     const highQuality = jobs.filter((j) => (j.matchScore || 0) >= matchThreshold).length;
-    const tailored = jobs.filter((j) => j.status === 'TAILORED').length;
-    const applied = jobs.filter((j) => j.status === 'APPLIED').length;
-    const interviews = jobs.filter((j) => j.status === 'SCREENING' || j.status === 'TECHNICAL').length;
+    const unappliedQueue = jobs.filter((j) => j.status === 'TAILORED').length;
+    const applied = jobs.filter((j) => j.status !== 'TAILORED').length;
+    const interviews = jobs.filter(
+      (j) => j.status === 'SCREENING' || j.status === 'TECHNICAL'
+    ).length;
     const accepted = jobs.filter((j) => j.status === 'ACCEPTED').length;
     const closedOutcomes = jobs.filter(
       (j) => j.status === 'ACCEPTED' || j.status === 'REJECTED' || j.status === 'GHOSTED'
     ).length;
 
-    const highQualityPct = total > 0 ? Math.round((highQuality / total) * 100) : 0;
-    const tailoredPct = total > 0 ? Math.round((tailored / total) * 100) : 0;
-    const appliedPct = total > 0 ? Math.round((applied / total) * 100) : 0;
-    const acceptPct = closedOutcomes > 0 ? Math.round((accepted / closedOutcomes) * 100) : 0;
+    const highQualityPct =
+      foundTotal > 0 ? Math.min(Math.round((highQuality / foundTotal) * 100), 100) : 0;
+    const tailoredPct =
+      foundTotal > 0 ? Math.min(Math.round((approvedTotal / foundTotal) * 100), 100) : 0;
+    const appliedPct =
+      approvedTotal > 0 ? Math.min(Math.round((applied / approvedTotal) * 100), 100) : 0;
+    const interviewsPct =
+      applied > 0 ? Math.min(Math.round((interviews / applied) * 100), 100) : 0;
+    const acceptPct =
+      closedOutcomes > 0 ? Math.min(Math.round((accepted / closedOutcomes) * 100), 100) : 0;
 
     return {
-      found: { total, sub: highQuality, percent: highQualityPct, color: '#FFFFFF' },
-      tailored: { total: tailored, sub: tailoredPct, percent: tailoredPct, color: '#FF4D00' },
+      found: { total: foundTotal, sub: highQuality, percent: highQualityPct, color: '#FFFFFF' },
+      tailored: {
+        total: approvedTotal,
+        sub: unappliedQueue,
+        percent: tailoredPct,
+        color: '#FF4D00',
+      },
       applied: { total: applied, sub: appliedPct, percent: appliedPct, color: '#00A3FF' },
       interviews: {
         total: interviews,
         sub: interviews,
-        percent: total > 0 ? Math.min(Math.round((interviews / total) * 100), 100) : 0,
+        percent: interviewsPct,
         color: '#A855F7',
       },
       accepted: {
@@ -46,7 +62,7 @@ export function PipelineTelemetryGrid({
         color: '#22C55E',
       },
     };
-  }, [jobs, matchThreshold]);
+  }, [jobs, rawJobsFound, matchThreshold]);
 
   return (
     <Box sx={{ width: '100%', minWidth: 0 }}>
@@ -71,7 +87,7 @@ export function PipelineTelemetryGrid({
           color={stats.tailored.color}
           title="Tailored"
           value={stats.tailored.total}
-          subValue={`${stats.tailored.sub}% Ready Queue`}
+          subValue={`${stats.tailored.sub} In Queue`}
           percent={stats.tailored.percent}
         />
         <TelemetryCard

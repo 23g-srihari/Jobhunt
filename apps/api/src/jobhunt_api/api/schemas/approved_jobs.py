@@ -11,6 +11,7 @@ PipelineStage = Literal[
     "APPLIED",
     "SCREENING",
     "TECHNICAL",
+    "ACCEPTED",
     "GHOSTED",
     "REJECTED",
 ]
@@ -143,6 +144,23 @@ class JobNotesUpdateResponse(BaseModel):
     message: str
 
 
+class MatchingTelemetryResponse(BaseModel):
+    """Aggregate SQLite pipeline telemetry counts for dashboard KPIs."""
+
+    model_config = ConfigDict(frozen=True)
+
+    raw_jobs_found: int
+    approved_jobs_total: int
+    high_quality_count: int
+    match_threshold: int
+    tailored_count: int
+    applied_count: int
+    interviews_count: int
+    accepted_count: int
+    rejected_count: int
+    ghosted_count: int
+
+
 def parse_json_list(val: object) -> list[Any]:
     """Parse JSON string into a list safely, returning empty list on failure."""
     if val:
@@ -198,10 +216,10 @@ def row_to_approved_detail(row: dict[str, Any]) -> ApprovedJobDetailResponse:
         matched_resume_slot=int(cast(int, row["matched_resume_slot"])),
         matched_name=str(row["matched_resume_name"]),
         score=int(cast(int, row["match_score"])),
-        match_rationale=str(row["match_rationale"]),
         experience_required_range=str(
             row.get("experience_required_range") or "Not specified"
         ),
+        match_rationale=str(row["match_rationale"]),
         top_matching_skills=parse_json_list(row.get("top_matching_skills")),
         critical_gaps=parse_json_list(row.get("critical_gaps")),
         salary_estimate=str(row.get("salary_estimate") or "Market Rate"),

@@ -1,4 +1,4 @@
-"""Tests for AI Job Matching settings, models, and batch endpoints."""
+"""Tests for AI Job Matching settings, models, telemetry, and batch endpoints."""
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -19,6 +19,7 @@ from jobhunt_api.modules.collection.contracts import (
     build_job_identifier,
 )
 from jobhunt_api.modules.collection.storage import (
+    ApprovedJobRecord,
     JobHuntRepository,
     init_database,
 )
@@ -115,7 +116,7 @@ def test_env(tmp_path: Path) -> dict[str, Any]:
     }
 
 
-def _seed_job(repo: JobHuntRepository, raw_id: str, desc: str) -> str:
+def _seed_job(repo: JobHuntRepository, raw_id: str, desc: str | None) -> str:
     url = f"https://example.com/job/{raw_id}"
     jid = build_job_identifier(JobSourceName.LINKEDIN, url)
     job = DiscoveredJobPosting(
@@ -282,6 +283,123 @@ def test_status_guard_states(test_env: dict[str, Any]) -> None:
     assert r3["can_run"] is True
     assert r3["pending_jobs_count"] == 1
     assert r3["missing_requirements"] == []
+
+
+def test_matching_telemetry_empty(test_env: dict[str, Any]) -> None:
+    client: TestClient = test_env["client"]
+    resp = client.get("/api/matching/telemetry")
+    assert resp.status_code == HTTPStatus.OK
+    assert resp.json() == {
+        "raw_jobs_found": 0,
+        "approved_jobs_total": 0,
+        "high_quality_count": 0,
+        "match_threshold": 70,
+        "tailored_count": 0,
+        "applied_count": 0,
+        "interviews_count": 0,
+        "accepted_count": 0,
+        "rejected_count": 0,
+        "ghosted_count": 0,
+    }
+
+
+def test_matching_telemetry_counts_and_threshold_sync(test_env: dict[str, Any]) -> None:
+    client: TestClient = test_env["client"]
+    repo: JobHuntRepository = test_env["repo"]
+
+    # Update threshold to 85%
+    r_cfg = client.post("/api/matching/settings", json={"match_threshold": 85})
+    assert r_cfg.status_code == HTTPStatus.OK
+
+    # Seed raw jobs: 1 pending with JD, 1 missing JD (stays raw only), 1 AI rejected
+    _seed_job(repo, "raw-pending", "Detailed JD " * 10)
+    _seed_job(repo, "raw-missing-jd", None)
+    jid_ai_rej = _seed_job(repo, "raw-ai-rejected", "Detailed JD " * 10)
+    repo.save_ai_evaluation_result(jid_ai_rej, "REJECTED")
+
+    # Seed 8 approved jobs across all 7 pipeline stages and varying scores
+    approved_specs: list[tuple[str, int, str | None]] = [
+        ("app-tailored-low", 75, None),
+        ("app-tailored-high", 88, None),
+        ("app-applied", 85, "APPLIED"),
+        ("app-screening", 90, "SCREENING"),
+        ("app-technical", 78, "TECHNICAL"),
+        ("app-accepted", 95, "ACCEPTED"),
+        ("app-rejected", 86, "REJECTED"),
+        ("app-ghosted", 72, "GHOSTED"),
+    ]
+    seeded_ids: dict[str, str] = {}
+    for slug, score, stage in approved_specs:
+        jid = _seed_job(repo, slug, "Detailed JD " * 10)
+        seeded_ids[slug] = jid
+        rec = ApprovedJobRecord(
+            matched_slot=1,
+            matched_name="Senior Backend",
+            score=score,
+            rationale="Evaluated fit",
+            all_scores_json="[]",
+        )
+        repo.save_ai_evaluation_result(jid, "APPROVED", approved_record=rec)
+        if stage is not None:
+            r_stage = client.patch(
+                f"/api/matching/approved-jobs/{jid}/stage",
+                json={"stage": stage},
+            )
+            assert r_stage.status_code == HTTPStatus.OK
+
+    # Missing-JD job must remain absent from ai_approved_jobs
+    assert (
+        repo.get_approved_job(
+            build_job_identifier(
+                JobSourceName.LINKEDIN, "https://example.com/job/raw-missing-jd"
+            )
+        )
+        is None
+    )
+
+    # Verify telemetry at threshold=85 (scores >= 85: 88, 85, 90, 95, 86 => 5)
+    t1 = client.get("/api/matching/telemetry")
+    assert t1.status_code == HTTPStatus.OK
+    assert t1.json() == {
+        "raw_jobs_found": 11,
+        "approved_jobs_total": 8,
+        "high_quality_count": 5,
+        "match_threshold": 85,
+        "tailored_count": 2,
+        "applied_count": 6,
+        "interviews_count": 2,
+        "accepted_count": 1,
+        "rejected_count": 1,
+        "ghosted_count": 1,
+    }
+
+    # Updating threshold to 90% and moving TAILORED -> ACCEPTED updates telemetry
+    assert (
+        client.post("/api/matching/settings", json={"match_threshold": 90}).status_code
+        == HTTPStatus.OK
+    )
+    assert (
+        client.patch(
+            f"/api/matching/approved-jobs/{seeded_ids['app-tailored-low']}/stage",
+            json={"stage": "ACCEPTED"},
+        ).status_code
+        == HTTPStatus.OK
+    )
+
+    t2 = client.get("/api/matching/telemetry")
+    assert t2.status_code == HTTPStatus.OK
+    assert t2.json() == {
+        "raw_jobs_found": 11,
+        "approved_jobs_total": 8,
+        "high_quality_count": 2,
+        "match_threshold": 90,
+        "tailored_count": 1,
+        "applied_count": 7,
+        "interviews_count": 2,
+        "accepted_count": 2,
+        "rejected_count": 1,
+        "ghosted_count": 1,
+    }
 
 
 def test_run_batch_validations_and_draining(test_env: dict[str, Any]) -> None:

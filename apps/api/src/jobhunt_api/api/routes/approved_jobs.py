@@ -119,7 +119,7 @@ def update_job_pipeline_stage(
     update: JobStageUpdateRequest,
     repo: RepoDep,
 ) -> JobStageUpdateResponse:
-    """Update the manual 6-stage pipeline status for an approved job."""
+    """Update the manual 7-stage pipeline status for an approved job."""
     updated = repo.update_job_stage(job_id, update.stage)
     if not updated:
         raise HTTPException(

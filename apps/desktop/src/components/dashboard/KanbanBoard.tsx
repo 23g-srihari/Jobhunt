@@ -4,6 +4,7 @@ import { Job, JobStatus } from '@/types/job';
 import { formatRelativeTime } from '@/utils/format';
 
 export interface KanbanCompanyGroup {
+  groupKey: string;
   company: string;
   jobs: Job[];
   primaryJob: Job;
@@ -22,8 +23,13 @@ export interface KanbanBoardProps {
   columns: KanbanColumn[];
   selectedColumn: string | null;
   onSelectedColumnChange: (id: string | null) => void;
-  onMoveCompanyStage: (company: string, sourceStatus: JobStatus, targetStatus: JobStatus) => void;
-  onCompanyClick: (company: string, primaryJobId: string) => void;
+  onMoveCompanyStage: (
+    groupKey: string,
+    company: string,
+    sourceStatus: JobStatus,
+    targetStatus: JobStatus
+  ) => void;
+  onCompanyClick: (group: KanbanCompanyGroup) => void;
 }
 
 const ACCENT = '#FF4D00';
@@ -160,8 +166,8 @@ export function KanbanBoard({
                   const primary = group.primaryJob;
                   return (
                     <Box
-                      key={`${selectedColumn}-${group.company}`}
-                      onClick={() => onCompanyClick(group.company, primary.id)}
+                      key={`${selectedColumn}-${group.groupKey}`}
+                      onClick={() => onCompanyClick(group)}
                       sx={{
                         p: 2,
                         backgroundColor: '#0A0A0A',
@@ -270,12 +276,13 @@ export function KanbanBoard({
             }}
             onDrop={(e) => {
               e.preventDefault();
+              const groupKey = e.dataTransfer.getData('application/x-group-key');
               const companyName = e.dataTransfer.getData('application/x-company-name');
               const sourceColId = e.dataTransfer.getData('application/x-source-col') as JobStatus;
               setDragOverColumnId(null);
               setDraggingKey(null);
-              if (companyName && sourceColId && sourceColId !== column.id) {
-                onMoveCompanyStage(companyName, sourceColId, column.id);
+              if (groupKey && sourceColId && sourceColId !== column.id) {
+                onMoveCompanyStage(groupKey, companyName, sourceColId, column.id);
               }
             }}
             sx={{
@@ -364,7 +371,7 @@ export function KanbanBoard({
                 </Box>
               ) : (
                 column.groups.map((group) => {
-                  const cardKey = `${column.id}::${group.company}`;
+                  const cardKey = `${column.id}::${group.groupKey}`;
                   const isDragging = draggingKey === cardKey;
                   const primary = group.primaryJob;
 
@@ -374,6 +381,7 @@ export function KanbanBoard({
                       draggable
                       onDragStart={(e) => {
                         setDraggingKey(cardKey);
+                        e.dataTransfer.setData('application/x-group-key', group.groupKey);
                         e.dataTransfer.setData('application/x-company-name', group.company);
                         e.dataTransfer.setData('application/x-source-col', column.id);
                         e.dataTransfer.effectAllowed = 'move';
@@ -382,7 +390,7 @@ export function KanbanBoard({
                         setDraggingKey(null);
                         setDragOverColumnId(null);
                       }}
-                      onClick={() => onCompanyClick(group.company, primary.id)}
+                      onClick={() => onCompanyClick(group)}
                       sx={{
                         px: 1.25,
                         py: 1,

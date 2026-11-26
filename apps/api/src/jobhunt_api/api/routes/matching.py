@@ -16,6 +16,7 @@ from ...modules.matching.settings import (
     MatchingSettingsUpdate,
 )
 from ...modules.resumes.service import ResumeStorageManager
+from ..schemas.approved_jobs import MatchingTelemetryResponse
 from ..schemas.matching import (
     ConnectionTestRequest,
     ConnectionTestResponse,
@@ -210,6 +211,28 @@ def stop_matching_batch(engine: EngineDep) -> dict[str, str]:
     """Request a graceful stop for the active AI matching batch."""
     engine.request_stop()
     return {"status": "STOPPING", "message": "Graceful stop requested for batch."}
+
+
+@router.get("/telemetry", response_model=MatchingTelemetryResponse)
+def get_matching_telemetry(
+    manager: SettingsDep,
+    repo: RepoDep,
+) -> MatchingTelemetryResponse:
+    """Return aggregate raw job count and pipeline stage telemetry."""
+    threshold = manager.get_settings().match_threshold
+    counts = repo.get_matching_telemetry(match_threshold=threshold)
+    return MatchingTelemetryResponse(
+        raw_jobs_found=counts["raw_jobs_found"],
+        approved_jobs_total=counts["approved_jobs_total"],
+        high_quality_count=counts["high_quality_count"],
+        match_threshold=threshold,
+        tailored_count=counts["tailored_count"],
+        applied_count=counts["applied_count"],
+        interviews_count=counts["interviews_count"],
+        accepted_count=counts["accepted_count"],
+        rejected_count=counts["rejected_count"],
+        ghosted_count=counts["ghosted_count"],
+    )
 
 
 @router.get("/status", response_model=MatchingStatusResponse)

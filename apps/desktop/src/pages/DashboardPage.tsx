@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Snackbar, useMediaQuery, useTheme } from '@mui/material';
 import AppLayout from '@/components/layout/AppLayout';
 import { JobSidePanel } from '@/components/jobs';
@@ -10,7 +10,7 @@ import {
   TelemetryBar,
 } from '@/components/dashboard';
 import { JOB_STATUSES } from '@/constants/jobs';
-import { matchingService } from '@/services';
+import { mapDetailToJob, matchingService } from '@/services';
 import { Activity, Job, JobStatus } from '@/types/job';
 
 const KANBAN_STATUS_ORDER: JobStatus[] = [
@@ -20,31 +20,33 @@ const KANBAN_STATUS_ORDER: JobStatus[] = [
   'REJECTED',
 ];
 
-const DEV_MOCK_MODULES = import.meta.env.DEV
-  ? import.meta.glob<{
-      MOCK_DASHBOARD_JOBS?: Job[];
-      MOCK_DASHBOARD_ACTIVITIES?: Activity[];
-    }>('/src/mocks/dashboard.ts')
-  : {};
+function getCompanyGroupKey(job: Job): string {
+  const raw = (job.company || '').trim();
+  if (!raw || raw.toLowerCase() === 'unknown company') {
+    return `unknown::${job.id}`;
+  }
+  return raw.toLowerCase();
+}
 
 function groupJobsByCompany(stageJobs: Job[]): KanbanCompanyGroup[] {
   const byCompany = new Map<string, { displayCompany: string; jobs: Job[] }>();
 
   for (const job of stageJobs) {
-    const rawName = (job.company || 'Unknown Company').trim();
-    const key = rawName.toLowerCase();
+    const displayCompany = (job.company || '').trim() || 'Unknown Company';
+    const key = getCompanyGroupKey(job);
     const existing = byCompany.get(key);
     if (existing) {
       existing.jobs.push(job);
     } else {
-      byCompany.set(key, { displayCompany: rawName, jobs: [job] });
+      byCompany.set(key, { displayCompany, jobs: [job] });
     }
   }
 
-  return Array.from(byCompany.values())
-    .map(({ displayCompany, jobs }) => {
+  return Array.from(byCompany.entries())
+    .map(([groupKey, { displayCompany, jobs }]) => {
       const sorted = [...jobs].sort((a, b) => b.matchScore - a.matchScore);
       return {
+        groupKey,
         company: displayCompany,
         jobs: sorted,
         primaryJob: sorted[0],
@@ -59,55 +61,31 @@ export default function DashboardPage() {
   const isMobile = useMediaQuery(theme.breakpoints.down('lg'));
 
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [activities, setActivities] = useState<Activity[]>([]);
+  const [rawJobsFound, setRawJobsFound] = useState<number>(0);
   const [matchThreshold, setMatchThreshold] = useState<number>(70);
+  const [jobDetailsById, setJobDetailsById] = useState<Record<string, Job>>({});
+  const fetchingDetailIdsRef = useRef<Set<string>>(new Set());
+
+  const [activities, setActivities] = useState<Activity[]>([]);
   const [isHunting, setIsHunting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSync, setLastSync] = useState(() => new Date().toISOString());
 
-  useEffect(() => {
-    let cancelled = false;
-
-    void matchingService
-      .getSettings()
-      .then((settings) => {
-        if (!cancelled && typeof settings.match_threshold === 'number') {
-          setMatchThreshold(settings.match_threshold);
-        }
-      })
-      .catch(() => {});
-
-    if (import.meta.env.DEV) {
-      const loader = DEV_MOCK_MODULES['/src/mocks/dashboard.ts'];
-      if (loader) {
-        void loader().then((mod) => {
-          if (cancelled) return;
-          if (Array.isArray(mod.MOCK_DASHBOARD_JOBS)) {
-            setJobs(mod.MOCK_DASHBOARD_JOBS);
-          }
-          if (Array.isArray(mod.MOCK_DASHBOARD_ACTIVITIES)) {
-            setActivities(mod.MOCK_DASHBOARD_ACTIVITIES);
-          }
-        });
-      }
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const [selectedCompanyJobs, setSelectedCompanyJobs] = useState<Job[]>([]);
+  const [drawerJobIds, setDrawerJobIds] = useState<string[]>([]);
   const [initialJobId, setInitialJobId] = useState<string | null>(null);
   const [sidePanelOpen, setSidePanelOpen] = useState(false);
   const [selectedColumn, setSelectedColumn] = useState<string | null>('SCREENING');
-  const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'info' }>({
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    severity: 'success' | 'info' | 'error';
+  }>({
     open: false,
     message: '',
     severity: 'info',
   });
 
-  const appendActivity = (description: string, color = '#FF4D00') => {
+  const appendActivity = useCallback((description: string, color = '#FF4D00') => {
     setActivities((prev) => [
       ...prev.slice(-24),
       {
@@ -119,7 +97,59 @@ export default function DashboardPage() {
         color,
       },
     ]);
-  };
+  }, []);
+
+  const loadDashboardData = useCallback(async (showToast = false) => {
+    setRefreshing(true);
+    try {
+      const [settingsRes, telemetryRes, allJobs] = await Promise.all([
+        matchingService.getSettings().catch(() => null),
+        matchingService.getTelemetry().catch(() => null),
+        matchingService.getAllApprovedJobs(0),
+      ]);
+
+      if (settingsRes && typeof settingsRes.match_threshold === 'number') {
+        setMatchThreshold(settingsRes.match_threshold);
+      }
+      if (telemetryRes) {
+        setRawJobsFound(telemetryRes.raw_jobs_found);
+      } else {
+        setRawJobsFound(allJobs.length);
+      }
+
+      setJobs(allJobs);
+      setLastSync(new Date().toISOString());
+
+      if (showToast) {
+        setToast({ open: true, message: 'Pipeline synced with backend.', severity: 'success' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load dashboard pipeline';
+      if (showToast) {
+        setToast({ open: true, message: msg, severity: 'error' });
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDashboardData(false);
+  }, [loadDashboardData]);
+
+  useEffect(() => {
+    const handleFocusOrVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadDashboardData(false);
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisibility);
+    document.addEventListener('visibilitychange', handleFocusOrVisibility);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisibility);
+      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
+    };
+  }, [loadDashboardData]);
 
   const handleToggleHunt = () => {
     setIsHunting((prev) => {
@@ -139,55 +169,140 @@ export default function DashboardPage() {
   };
 
   const handleSyncTelemetry = () => {
-    const now = new Date().toISOString();
-    setLastSync(now);
-    appendActivity('[SYNC] Telemetry counters synchronized.');
-    setToast({ open: true, message: 'Telemetry synchronized.', severity: 'success' });
+    void loadDashboardData(true);
+    appendActivity('[SYNC] Pipeline state refreshed from database.');
   };
 
   const handleRefresh = () => {
-    setRefreshing(true);
-    setLastSync(new Date().toISOString());
-    appendActivity('[REFRESH] Pipeline metrics refreshed.');
-    setTimeout(() => {
-      setRefreshing(false);
-      setToast({ open: true, message: 'Telemetry updated.', severity: 'success' });
-    }, 250);
+    void loadDashboardData(true);
   };
 
-  const handleMoveCompanyStage = (company: string, sourceStatus: JobStatus, targetStatus: JobStatus) => {
-    const targetNorm = company.trim().toLowerCase();
-    let movedCount = 0;
+  const handleMoveCompanyStage = async (
+    groupKey: string,
+    company: string,
+    sourceStatus: JobStatus,
+    targetStatus: JobStatus
+  ) => {
+    const jobsToMove = jobs.filter(
+      (job) => getCompanyGroupKey(job) === groupKey && job.status === sourceStatus
+    );
+    if (jobsToMove.length === 0) return;
+
+    const snapshot = jobs;
+    const movingIds = new Set(jobsToMove.map((j) => j.id));
 
     setJobs((prev) =>
-      prev.map((job) => {
-        const matchesCompany = job.company.trim().toLowerCase() === targetNorm;
-        if (matchesCompany && job.status === sourceStatus) {
-          movedCount += 1;
+      prev.map((job) =>
+        movingIds.has(job.id)
+          ? {
+              ...job,
+              status: targetStatus,
+            }
+          : job
+      )
+    );
+
+    try {
+      const updates = await Promise.all(
+        jobsToMove.map((job) => matchingService.updateJobStage(job.id, targetStatus))
+      );
+      const updatesById = new Map(updates.map((u) => [u.job_id, u]));
+
+      setJobs((prev) =>
+        prev.map((job) => {
+          const updated = updatesById.get(job.id);
+          if (!updated) return job;
           return {
             ...job,
-            status: targetStatus,
+            status: updated.pipeline_stage,
+            appliedDate: updated.applied_at || undefined,
           };
-        }
-        return job;
-      })
-    );
+        })
+      );
 
-    const label = JOB_STATUSES[targetStatus]?.label || targetStatus;
-    appendActivity(
-      `[PIPELINE] Moved ${company} (${Math.max(1, movedCount)} role${movedCount === 1 ? '' : 's'}) -> ${label.toUpperCase()}.`
-    );
-    setToast({ open: true, message: `${company} moved to ${label}`, severity: 'success' });
+      const label = JOB_STATUSES[targetStatus]?.label || targetStatus;
+      appendActivity(
+        `[PIPELINE] Moved ${company} (${jobsToMove.length} role${jobsToMove.length === 1 ? '' : 's'}) -> ${label.toUpperCase()}.`
+      );
+      setToast({ open: true, message: `${company} moved to ${label}`, severity: 'success' });
+    } catch (err) {
+      setJobs(snapshot);
+      const msg = err instanceof Error ? err.message : 'Failed to update company stage';
+      setToast({ open: true, message: msg, severity: 'error' });
+    }
   };
 
-  const handleCompanyClick = (company: string, primaryJobId: string) => {
-    const targetNorm = company.trim().toLowerCase();
-    const companyJobs = jobs.filter((j) => j.company.trim().toLowerCase() === targetNorm);
-    if (companyJobs.length === 0) return;
-    setSelectedCompanyJobs(companyJobs);
-    setInitialJobId(primaryJobId);
+  const handleSingleJobStageUpdate = useCallback(
+    async (jobId: string, targetStatus: JobStatus) => {
+      const snapshot = jobs;
+      setJobs((prev) =>
+        prev.map((job) => (job.id === jobId ? { ...job, status: targetStatus } : job))
+      );
+
+      try {
+        const updated = await matchingService.updateJobStage(jobId, targetStatus);
+        setJobs((prev) =>
+          prev.map((job) =>
+            job.id === jobId
+              ? {
+                  ...job,
+                  status: updated.pipeline_stage,
+                  appliedDate: updated.applied_at || undefined,
+                }
+              : job
+          )
+        );
+        const label = JOB_STATUSES[updated.pipeline_stage]?.label || updated.pipeline_stage;
+        setToast({ open: true, message: `Role moved to ${label}`, severity: 'success' });
+      } catch (err) {
+        setJobs(snapshot);
+        const msg = err instanceof Error ? err.message : 'Failed to update role stage';
+        setToast({ open: true, message: msg, severity: 'error' });
+      }
+    },
+    [jobs]
+  );
+
+  const handleHydrateJobDetail = useCallback(
+    async (jobId: string) => {
+      if (jobDetailsById[jobId] || fetchingDetailIdsRef.current.has(jobId)) {
+        return;
+      }
+      fetchingDetailIdsRef.current.add(jobId);
+      try {
+        const detail = await matchingService.getApprovedJobDetail(jobId);
+        const mapped = mapDetailToJob(detail);
+        setJobDetailsById((prev) => ({ ...prev, [jobId]: mapped }));
+      } catch {
+        // Keep summary fields if detail fetch fails
+      } finally {
+        fetchingDetailIdsRef.current.delete(jobId);
+      }
+    },
+    [jobDetailsById]
+  );
+
+  const handleCompanyClick = (group: KanbanCompanyGroup) => {
+    setDrawerJobIds(group.jobs.map((j) => j.id));
+    setInitialJobId(group.primaryJob.id);
     setSidePanelOpen(true);
+    void handleHydrateJobDetail(group.primaryJob.id);
   };
+
+  const selectedCompanyJobs = useMemo(() => {
+    const idSet = new Set(drawerJobIds);
+    return jobs
+      .filter((job) => idSet.has(job.id))
+      .map((job) => {
+        const detail = jobDetailsById[job.id];
+        if (!detail) return job;
+        return {
+          ...detail,
+          status: job.status,
+          appliedDate: job.appliedDate ?? detail.appliedDate,
+        };
+      });
+  }, [jobs, drawerJobIds, jobDetailsById]);
 
   const columns: KanbanColumn[] = useMemo(
     () =>
@@ -223,7 +338,11 @@ export default function DashboardPage() {
         />
 
         {/* FULL-WIDTH PIPELINE VITALS (5 CARDS) */}
-        <PipelineTelemetryGrid jobs={jobs} matchThreshold={matchThreshold} />
+        <PipelineTelemetryGrid
+          jobs={jobs}
+          rawJobsFound={rawJobsFound}
+          matchThreshold={matchThreshold}
+        />
 
         {/* FULL-WIDTH 4-COLUMN COMPANY PIPELINE KANBAN */}
         <Box sx={{ width: '100%', minWidth: 0 }}>
@@ -243,6 +362,8 @@ export default function DashboardPage() {
           initialJobId={initialJobId}
           open={sidePanelOpen}
           onClose={() => setSidePanelOpen(false)}
+          onStatusUpdate={handleSingleJobStageUpdate}
+          onActiveJobChange={handleHydrateJobDetail}
         />
 
         {/* NOTIFICATION TOAST */}

@@ -8,7 +8,15 @@ from pathlib import Path
 from .database import get_connection
 
 VALID_PIPELINE_STAGES: frozenset[str] = frozenset(
-    {"TAILORED", "APPLIED", "SCREENING", "TECHNICAL", "GHOSTED", "REJECTED"}
+    {
+        "TAILORED",
+        "APPLIED",
+        "SCREENING",
+        "TECHNICAL",
+        "ACCEPTED",
+        "GHOSTED",
+        "REJECTED",
+    }
 )
 
 APPROVED_SELECT = (
@@ -160,6 +168,40 @@ def fetch_approved_job(db_path: Path, job_id: str) -> dict[str, object] | None:
         cursor = conn.execute(query, (job_id,))
         row = cursor.fetchone()
         return dict(row) if row else None
+
+
+def fetch_matching_telemetry(db_path: Path, match_threshold: int) -> dict[str, int]:
+    """Return aggregate raw job count and approved pipeline telemetry."""
+    with get_connection(db_path) as conn:
+        raw_row = conn.execute("SELECT COUNT(*) FROM raw_job_hunt;").fetchone()
+        agg_row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS approved_jobs_total,
+                COALESCE(SUM(match_score >= ?), 0) AS high_quality_count,
+                COALESCE(SUM(pipeline_stage = 'TAILORED'), 0) AS tailored_count,
+                COALESCE(SUM(pipeline_stage != 'TAILORED'), 0) AS applied_count,
+                COALESCE(
+                    SUM(pipeline_stage IN ('SCREENING', 'TECHNICAL')), 0
+                ) AS interviews_count,
+                COALESCE(SUM(pipeline_stage = 'ACCEPTED'), 0) AS accepted_count,
+                COALESCE(SUM(pipeline_stage = 'REJECTED'), 0) AS rejected_count,
+                COALESCE(SUM(pipeline_stage = 'GHOSTED'), 0) AS ghosted_count
+            FROM ai_approved_jobs;
+            """,
+            (match_threshold,),
+        ).fetchone()
+    return {
+        "raw_jobs_found": int(raw_row[0]) if raw_row else 0,
+        "approved_jobs_total": int(agg_row["approved_jobs_total"]) if agg_row else 0,
+        "high_quality_count": int(agg_row["high_quality_count"]) if agg_row else 0,
+        "tailored_count": int(agg_row["tailored_count"]) if agg_row else 0,
+        "applied_count": int(agg_row["applied_count"]) if agg_row else 0,
+        "interviews_count": int(agg_row["interviews_count"]) if agg_row else 0,
+        "accepted_count": int(agg_row["accepted_count"]) if agg_row else 0,
+        "rejected_count": int(agg_row["rejected_count"]) if agg_row else 0,
+        "ghosted_count": int(agg_row["ghosted_count"]) if agg_row else 0,
+    }
 
 
 def set_job_applied(db_path: Path, job_id: str, is_applied: bool) -> bool:

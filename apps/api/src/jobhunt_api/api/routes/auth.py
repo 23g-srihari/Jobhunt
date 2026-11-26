@@ -61,7 +61,17 @@ def reset_pin(
     payload: PinResetRequest,
     service: AuthServiceDep,
 ) -> dict[str, str]:
-    """Update master PIN if current PIN is valid."""
+    """Update master PIN if configured, distinct, and current PIN is valid."""
+    if not service.is_pin_configured():
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="Master PIN is not configured yet",
+        )
+    if payload.current_pin == payload.new_pin:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="New PIN must be different from your current PIN",
+        )
     success = service.reset_pin(payload.current_pin, payload.new_pin)
     if not success:
         raise HTTPException(

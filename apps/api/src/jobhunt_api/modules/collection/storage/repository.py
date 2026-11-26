@@ -11,6 +11,7 @@ from .approved_jobs import (
     count_filtered_approved_jobs,
     fetch_approved_job,
     fetch_approved_jobs,
+    fetch_matching_telemetry,
     set_job_applied,
     set_job_notes,
     set_job_stage,
@@ -256,6 +257,10 @@ class JobHuntRepository:
     def get_approved_job(self, job_id: str) -> dict[str, object] | None:
         """Return full details for a single approved job."""
         return fetch_approved_job(self._db_path, job_id)
+
+    def get_matching_telemetry(self, match_threshold: int = 70) -> dict[str, int]:
+        """Return aggregate raw job count and approved pipeline telemetry."""
+        return fetch_matching_telemetry(self._db_path, match_threshold)
 
     def toggle_job_applied(self, job_id: str, is_applied: bool) -> bool:
         """Toggle applied status on an approved job."""

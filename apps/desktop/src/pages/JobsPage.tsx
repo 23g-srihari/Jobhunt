@@ -12,7 +12,7 @@ import WorkIcon from '@mui/icons-material/Work';
 import AppLayout from '@/components/layout/AppLayout';
 import { Job, JobStatus } from '@/types/job';
 import { getStatusConfig } from '@/constants/jobs';
-import { matchingService, mapSummaryToJob } from '@/services';
+import { matchingService } from '@/services';
 import {
   JobCardList,
   JobCardGrid,
@@ -49,8 +49,8 @@ export default function JobsPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const response = await matchingService.getApprovedJobs({ limit: 200, min_score: 0 });
-      setJobs(response.jobs.map(mapSummaryToJob));
+      const allJobs = await matchingService.getAllApprovedJobs(0);
+      setJobs(allJobs);
       if (showToast) {
         setToast({ open: true, message: 'Jobs refreshed from database', severity: 'success' });
       }
