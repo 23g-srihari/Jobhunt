@@ -41,7 +41,7 @@ export const DetailsTab = ({ job, status, onStatusChange }: DetailsTabProps) => 
 
         {/* Pipeline Visualization */}
         <Box sx={{ display: 'flex', gap: 0.5 }}>
-          {statuses.slice(0, 6).map((s, index) => (
+          {statuses.map((s, index) => (
             <Tooltip key={s.value} title={s.label}>
               <Box
                 sx={{

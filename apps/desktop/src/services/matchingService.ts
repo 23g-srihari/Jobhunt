@@ -114,6 +114,7 @@ const VALID_JOB_STATUSES: ReadonlySet<string> = new Set([
   'APPLIED',
   'SCREENING',
   'TECHNICAL',
+  'ACCEPTED',
   'GHOSTED',
   'REJECTED',
 ]);

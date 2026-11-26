@@ -44,6 +44,7 @@ import {
   TEXT_MUTE,
 } from '@/components/settings/SettingsComponents';
 import { JobSpyEngineCard } from '@/components/settings/JobSpyEngineCard';
+import { MasterPinCard } from '@/components/settings/MasterPinCard';
 
 export interface ModelOption {
   id: string;
@@ -288,15 +289,6 @@ export default function SettingsPage() {
     const clamped = Math.min(20, Math.max(1, newVal));
     setConcurrency(clamped);
     debouncedSave(openRouterKey, selectedModel, clamped, matchThreshold);
-  };
-
-  const handleExplicitSave = async () => {
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-    }
-    await autoSaveSettings(openRouterKey, selectedModel, concurrency, matchThreshold);
-    setIsEditingKey(false);
-    setFeedback({ message: 'Settings saved to backend', severity: 'success' });
   };
 
   const handleTestConnection = async () => {
@@ -1200,28 +1192,8 @@ export default function SettingsPage() {
           {/* Card 4: Scraper Engine (python-jobspy) */}
           <JobSpyEngineCard onFeedback={setFeedback} />
 
-          {/* Action Button: Save Configuration */}
-          <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
-            <Button
-              variant="contained"
-              onClick={handleExplicitSave}
-              disabled={saving}
-              sx={{
-                fontFamily: "'JetBrains Mono'",
-                fontSize: '0.82rem',
-                fontWeight: 900,
-                px: 4,
-                py: 1.25,
-                backgroundColor: ACCENT,
-                color: '#fff',
-                '&:hover': {
-                  backgroundColor: '#e04300',
-                },
-              }}
-            >
-              {saving ? 'SAVING...' : 'SAVE CONFIGURATION'}
-            </Button>
-          </Box>
+          {/* Card 5: Master PIN Security */}
+          <MasterPinCard onFeedback={setFeedback} />
         </Box>
 
         {/* Feedback Snackbar (Center Only) */}

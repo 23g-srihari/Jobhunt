@@ -3,6 +3,7 @@ export type JobStatus =
   | 'APPLIED'
   | 'SCREENING'
   | 'TECHNICAL'
+  | 'ACCEPTED'
   | 'GHOSTED'
   | 'REJECTED';
 

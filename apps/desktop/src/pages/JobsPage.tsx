@@ -140,6 +140,7 @@ export default function JobsPage() {
       APPLIED: jobs.filter((j) => j.status === 'APPLIED').length,
       SCREENING: jobs.filter((j) => j.status === 'SCREENING').length,
       TECHNICAL: jobs.filter((j) => j.status === 'TECHNICAL').length,
+      ACCEPTED: jobs.filter((j) => j.status === 'ACCEPTED').length,
       GHOSTED: jobs.filter((j) => j.status === 'GHOSTED').length,
       REJECTED: jobs.filter((j) => j.status === 'REJECTED').length,
     }),
