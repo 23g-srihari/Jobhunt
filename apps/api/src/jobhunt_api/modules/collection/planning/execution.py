@@ -26,6 +26,7 @@ from .state import (
 )
 
 CollectionClock = Callable[[], datetime]
+UnitCompleteHook = Callable[[PlannedUnitOutcome], None]
 
 
 class PlannedCollectionService:
@@ -37,10 +38,12 @@ class PlannedCollectionService:
         state_store: CollectionStateStore,
         *,
         clock: CollectionClock | None = None,
+        on_unit_complete: UnitCompleteHook | None = None,
     ) -> None:
         self._runner = SourceSmokeRunner(collectors=collectors)
         self._state_store = state_store
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._on_unit_complete = on_unit_complete
 
     def execute(
         self,
@@ -66,6 +69,8 @@ class PlannedCollectionService:
             )
             unit_outcomes.append(outcome)
             collected_jobs.extend(outcome.jobs)
+            if self._on_unit_complete is not None:
+                self._on_unit_complete(outcome)
 
         deduplication = deduplicate_job_batch(collected_jobs)
         conflict_jobs = tuple(

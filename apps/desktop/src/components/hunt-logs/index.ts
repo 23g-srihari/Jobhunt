@@ -6,6 +6,5 @@ export {
   ActivityTimeline,
   formatCopyLine,
   type LogFilter,
-  type ConsoleScope,
 } from './ActivityTimeline';
 export { MissionArchive } from './MissionArchive';

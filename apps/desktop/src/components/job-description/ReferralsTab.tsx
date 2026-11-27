@@ -2,26 +2,19 @@ import { useState } from 'react';
 import { Box, Typography, Button, Paper, TextField } from '@mui/material';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import { Job, Referral } from '@/types/job';
+import { Job } from '@/types/job';
 
 interface ReferralsTabProps {
   job: Job;
-  referrals: Referral[];
-  selectedReferral: Referral | null;
   candidateName?: string;
-  onSelectReferral?: (referral: Referral | null) => void;
-  onUpdateReferralStatus?: (referralId: string, status: Referral['status']) => void;
-  onAction?: (referral: Referral, action: 'linkedin' | 'email') => void;
 }
 
 export const ReferralsTab = ({
   job,
-  referrals,
-  selectedReferral,
   candidateName,
 }: ReferralsTabProps) => {
-  const sortedReferrals = [...referrals].sort((a, b) => a.priority - b.priority);
-  const activeReferral = selectedReferral || sortedReferrals[0] || null;
+  const sortedReferrals = [...(job.referrals || [])].sort((a, b) => a.priority - b.priority);
+  const activeReferral = sortedReferrals[0] || null;
 
   const [copied, setCopied] = useState(false);
 

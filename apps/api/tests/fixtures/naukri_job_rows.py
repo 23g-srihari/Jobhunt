@@ -77,7 +77,7 @@ def naukri_details_response() -> dict[str, Any]:
 
     return {
         "jobDetails": {
-            "createdDate": "2026-11-13 10:00:00",
+            "createdDate": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
             "description": "<p>Build Python and FastAPI services.</p>",
             "industry": "IT Services",
             "functionalArea": "Engineering",

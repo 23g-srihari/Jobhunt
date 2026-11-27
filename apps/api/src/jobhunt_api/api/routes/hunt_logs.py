@@ -71,7 +71,7 @@ def list_hunt_sessions(
 )
 def list_hunt_activities(
     repo: RepoDep,
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=2000),
     date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
 ) -> dict[str, object]:
     """Return persisted activity logs ordered newest first."""

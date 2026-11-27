@@ -8,8 +8,6 @@ import {
   IconButton,
   Tooltip,
   Paper,
-  Switch,
-  FormControlLabel,
   useTheme,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
@@ -48,7 +46,6 @@ export default function TargetSearchRolesSection({
   const [formKeywords, setFormKeywords] = useState<string[]>([]);
   const [keywordInput, setKeywordInput] = useState('');
   const [formLocation, setFormLocation] = useState('');
-  const [formIsRemote, setFormIsRemote] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const handleOpenAdd = () => {
@@ -58,7 +55,6 @@ export default function TargetSearchRolesSection({
     setFormKeywords([]);
     setKeywordInput('');
     setFormLocation('');
-    setFormIsRemote(false);
     setFormError(null);
     setDrawerOpen(true);
   };
@@ -75,7 +71,6 @@ export default function TargetSearchRolesSection({
     setFormKeywords(existingKws.slice(0, MAX_KEYWORDS_PER_SLOT));
     setKeywordInput('');
     setFormLocation(item.location || (item.locations && item.locations[0]) || '');
-    setFormIsRemote(Boolean(item.isRemote));
     setFormError(null);
     setDrawerOpen(true);
   };
@@ -114,6 +109,7 @@ export default function TargetSearchRolesSection({
     }
 
     const primaryRole = currentKws.join(', ');
+    const inferredRemote = trimmedLocation.toLowerCase().includes('remote');
 
     if (editingRole) {
       const updated = roles.map((r) =>
@@ -124,7 +120,7 @@ export default function TargetSearchRolesSection({
               keywords: currentKws,
               location: trimmedLocation,
               locations: [trimmedLocation],
-              isRemote: formIsRemote,
+              isRemote: inferredRemote,
             }
           : r
       );
@@ -140,7 +136,7 @@ export default function TargetSearchRolesSection({
         keywords: currentKws,
         location: trimmedLocation,
         locations: [trimmedLocation],
-        isRemote: formIsRemote,
+        isRemote: inferredRemote,
       };
       onRolesChange([...roles, newRole]);
     }
@@ -443,7 +439,7 @@ export default function TargetSearchRolesSection({
                                   fontSize: '0.95rem',
                                 }}
                               >
-                                {displayLocation || (item.isRemote ? 'Remote Only' : 'Not specified')}
+                                {displayLocation || (item.isRemote ? 'Remote' : 'Not specified')}
                               </Typography>
                             </Box>
                           </Box>
@@ -518,7 +514,7 @@ export default function TargetSearchRolesSection({
                                 whiteSpace: 'nowrap',
                               }}
                             >
-                              {displayLocation || (item.isRemote ? 'Remote Only' : 'Not specified')}
+                              {displayLocation || (item.isRemote ? 'Remote' : 'Not specified')}
                             </Typography>
                           </Box>
                         </Box>
@@ -648,7 +644,7 @@ export default function TargetSearchRolesSection({
                   display: 'block',
                 }}
               >
-                TARGET LOCATION (REQUIRED)
+                TARGET CITY / LOCATION (REQUIRED)
               </Typography>
             </Box>
             <TextField
@@ -659,7 +655,7 @@ export default function TargetSearchRolesSection({
                 setFormLocation(e.target.value);
                 setFormError(null);
               }}
-              placeholder="e.g. San Francisco, CA (or Bengaluru, India)"
+              placeholder="e.g. Bengaluru, Hyderabad, or Remote"
               sx={{
                 '& .MuiOutlinedInput-root': {
                   backgroundColor: alpha(theme.palette.text.primary, 0.02),
@@ -668,6 +664,37 @@ export default function TargetSearchRolesSection({
                 },
               }}
             />
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 1, gap: 1 }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.7rem' }}>
+                City searches include city-based remote listings; use Remote for India-wide remote jobs.
+              </Typography>
+              <Chip
+                label="Use Remote"
+                size="small"
+                clickable
+                onClick={() => {
+                  setFormLocation('Remote');
+                  setFormError(null);
+                }}
+                sx={{
+                  flexShrink: 0,
+                  height: 22,
+                  fontSize: '0.66rem',
+                  fontWeight: 800,
+                  fontFamily: "'JetBrains Mono'",
+                  backgroundColor:
+                    formLocation.trim().toLowerCase() === 'remote'
+                      ? alpha('#10B981', 0.2)
+                      : alpha(theme.palette.text.primary, 0.06),
+                  color: formLocation.trim().toLowerCase() === 'remote' ? '#34D399' : 'text.secondary',
+                  border: `1px solid ${
+                    formLocation.trim().toLowerCase() === 'remote'
+                      ? alpha('#10B981', 0.45)
+                      : theme.palette.divider
+                  }`,
+                }}
+              />
+            </Box>
           </Box>
 
           <Box>
@@ -764,38 +791,6 @@ export default function TargetSearchRolesSection({
                 </Typography>
               )}
             </Box>
-          </Box>
-
-          <Box
-            sx={{
-              p: 2,
-              border: `1px solid ${theme.palette.divider}`,
-              borderRadius: 1,
-              backgroundColor: alpha(theme.palette.text.primary, 0.02),
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <Box>
-              <Typography variant="subtitle2" sx={{ fontWeight: 800, fontFamily: "'JetBrains Mono'" }}>
-                REMOTE OPPORTUNITY
-              </Typography>
-              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
-                Enable if you are open to remote positions for this slot
-              </Typography>
-            </Box>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={formIsRemote}
-                  onChange={(e) => setFormIsRemote(e.target.checked)}
-                  color="primary"
-                />
-              }
-              label=""
-              sx={{ m: 0 }}
-            />
           </Box>
 
           {formError && (

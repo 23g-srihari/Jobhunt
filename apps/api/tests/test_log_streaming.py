@@ -141,3 +141,25 @@ def test_broadcaster_thread_safe_publish_from_worker_thread() -> None:
         await subscriber_gen.aclose()
 
     asyncio.run(_test())
+
+
+def test_subscribe_with_heartbeat_emits_keepalive_and_exits_on_close() -> None:
+    """Heartbeat yields None when idle and exits immediately on close_subscribers."""
+    broadcaster = LogEventBroadcaster(max_history=10)
+
+    async def _test() -> None:
+        stream = broadcaster.subscribe_with_heartbeat(heartbeat_seconds=0.05)
+        keepalive = await asyncio.wait_for(anext(stream), timeout=1.0)
+        assert keepalive is None
+
+        broadcaster.publish(_make_event("Live log arrived", source="STORAGE"))
+        live_item = await asyncio.wait_for(anext(stream), timeout=1.0)
+        assert live_item is not None
+        assert live_item.message == "Live log arrived"
+
+        broadcaster.close_subscribers()
+        remaining = [item async for item in stream]
+        assert remaining == []
+        assert broadcaster.subscriber_count == 0
+
+    asyncio.run(_test())

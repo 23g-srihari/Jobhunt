@@ -1,7 +1,7 @@
 """FastAPI composition root wiring modules, dependency overrides, and state."""
 
 import contextlib
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ from ..modules.collection.orchestrator import (
 from ..modules.collection.orchestrator.validators import format_diagnostic_error
 from ..modules.collection.planning import (
     CollectionStateStore,
-    InMemoryCollectionStateStore,
+    SqliteCollectionStateStore,
 )
 from ..modules.collection.profiles.service import (
     MAX_SEARCH_PROFILES,
@@ -148,6 +148,17 @@ def _init_app_state(app: FastAPI, state_values: dict[str, Any]) -> None:
         setattr(app.state, key, value)
 
 
+@contextlib.asynccontextmanager
+async def _lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+    """Close open SSE subscriber streams cleanly during shutdown or reload."""
+    try:
+        yield
+    finally:
+        active_broadcaster = getattr(app_instance.state, "log_broadcaster", None)
+        if isinstance(active_broadcaster, LogEventBroadcaster):
+            active_broadcaster.close_subscribers()
+
+
 def create_app(
     service: SearchProfileService | None = None,
     collection_state_store: CollectionStateStore | None = None,
@@ -162,7 +173,11 @@ def create_app(
     auth_service: AuthService | None = None,
 ) -> FastAPI:
     app = FastAPI(
-        title=settings.api_title, docs_url=None, redoc_url=None, openapi_url=None
+        title=settings.api_title,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=_lifespan,
     )
 
     app.add_middleware(
@@ -187,7 +202,7 @@ def create_app(
     profile_service = service or SearchProfileService(
         db_path=db_path, max_profiles=MAX_SEARCH_PROFILES
     )
-    state_store = collection_state_store or InMemoryCollectionStateStore()
+    state_store = collection_state_store or SqliteCollectionStateStore(db_path=db_path)
     broadcaster = log_broadcaster or LogEventBroadcaster()
     cand_service = candidate_service or CandidateProfileService(
         db_path=Path("data/jobhunt.db")

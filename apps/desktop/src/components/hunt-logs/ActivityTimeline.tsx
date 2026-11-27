@@ -38,17 +38,10 @@ export type LogFilter =
   | 'STORAGE'
   | 'API';
 
-export type ConsoleScope = 'DAY' | 'ALL';
-
 interface ActivityTimelineProps {
   activities: HuntActivityItem[];
   loading: boolean;
   liveConnected: boolean;
-  selectedDate: string | null;
-  consoleScope: ConsoleScope;
-  onConsoleScopeChange: (scope: ConsoleScope) => void;
-  compareDateOptions?: string[];
-  onSwitchConsoleDate?: (dateId: string) => void;
   filter: LogFilter;
   onFilterChange: (next: LogFilter) => void;
   isPaused: boolean;
@@ -103,11 +96,6 @@ export function ActivityTimeline({
   activities,
   loading,
   liveConnected,
-  selectedDate,
-  consoleScope,
-  onConsoleScopeChange,
-  compareDateOptions = [],
-  onSwitchConsoleDate,
   filter,
   onFilterChange,
   isPaused,
@@ -251,110 +239,16 @@ export function ActivityTimeline({
           gap: 1.25,
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-          {compareDateOptions.length === 2 && onSwitchConsoleDate ? (
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
-              {compareDateOptions.map((d, idx) => {
-                const active = consoleScope === 'DAY' && selectedDate === d;
-                const label = dayjs(d).isValid() ? dayjs(d).format('DD MMM') : d;
-                return (
-                  <Chip
-                    key={d}
-                    size="small"
-                    label={`${idx === 0 ? 'A' : 'B'}: ${label}`}
-                    onClick={() => {
-                      onConsoleScopeChange('DAY');
-                      onSwitchConsoleDate(d);
-                    }}
-                    sx={{
-                      height: 20,
-                      cursor: 'pointer',
-                      fontFamily: "'JetBrains Mono', monospace",
-                      fontSize: '0.6rem',
-                      fontWeight: 800,
-                      bgcolor: active ? alpha('#22C55E', 0.16) : alpha('#fff', 0.04),
-                      color: active ? '#22C55E' : 'text.secondary',
-                      border: `1px solid ${active ? alpha('#22C55E', 0.45) : 'rgba(255,255,255,0.08)'}`,
-                    }}
-                  />
-                );
-              })}
-              <Chip
-                size="small"
-                label="ALL RECENT"
-                onClick={() => onConsoleScopeChange('ALL')}
-                sx={{
-                  height: 20,
-                  cursor: 'pointer',
-                  fontFamily: "'JetBrains Mono', monospace",
-                  fontSize: '0.6rem',
-                  fontWeight: 800,
-                  bgcolor: consoleScope === 'ALL' ? alpha('#22C55E', 0.16) : alpha('#fff', 0.04),
-                  color: consoleScope === 'ALL' ? '#22C55E' : 'text.secondary',
-                  border: `1px solid ${consoleScope === 'ALL' ? alpha('#22C55E', 0.45) : 'rgba(255,255,255,0.08)'}`,
-                }}
-              />
-            </Box>
-          ) : selectedDate ? (
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-              <Chip
-                size="small"
-                label={`${selectedDate} IST`}
-                onClick={() => onConsoleScopeChange('DAY')}
-                sx={{
-                  height: 20,
-                  cursor: 'pointer',
-                  fontFamily: "'JetBrains Mono', monospace",
-                  fontSize: '0.6rem',
-                  fontWeight: 800,
-                  bgcolor: consoleScope === 'DAY' ? alpha('#22C55E', 0.16) : alpha('#fff', 0.04),
-                  color: consoleScope === 'DAY' ? '#22C55E' : 'text.secondary',
-                  border: `1px solid ${consoleScope === 'DAY' ? alpha('#22C55E', 0.45) : 'rgba(255,255,255,0.08)'}`,
-                }}
-              />
-              <Tooltip title="Show all recent SQLite logs across all days, including standalone API, Resume & Storage events">
-                <Chip
-                  size="small"
-                  label="ALL RECENT"
-                  onClick={() => onConsoleScopeChange('ALL')}
-                  sx={{
-                    height: 20,
-                    cursor: 'pointer',
-                    fontFamily: "'JetBrains Mono', monospace",
-                    fontSize: '0.6rem',
-                    fontWeight: 800,
-                    bgcolor: consoleScope === 'ALL' ? alpha('#22C55E', 0.16) : alpha('#fff', 0.04),
-                    color: consoleScope === 'ALL' ? '#22C55E' : 'text.secondary',
-                    border: `1px solid ${consoleScope === 'ALL' ? alpha('#22C55E', 0.45) : 'rgba(255,255,255,0.08)'}`,
-                  }}
-                />
-              </Tooltip>
-            </Box>
-          ) : (
-            <Typography
-              variant="caption"
-              sx={{
-                fontFamily: "'JetBrains Mono', monospace",
-                fontSize: '0.64rem',
-                color: '#22C55E',
-                fontWeight: 700,
-              }}
-            >
-              ALL RECENT
-            </Typography>
-          )}
-
-          <Typography
-            variant="caption"
-            sx={{
-              fontFamily: "'JetBrains Mono', monospace",
-              fontSize: '0.64rem',
-              color: 'text.disabled',
-            }}
-          >
-            {filteredRows.length}/{activities.length} lines
-          </Typography>
-        </Box>
+        <Typography
+          variant="caption"
+          sx={{
+            fontFamily: "'JetBrains Mono', monospace",
+            fontSize: '0.66rem',
+            color: 'text.secondary',
+          }}
+        >
+          {filteredRows.length}/{activities.length} lines
+        </Typography>
 
         {/* Search & Stream Controls */}
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
@@ -506,9 +400,7 @@ export function ActivityTimeline({
             sx={{ fontFamily: "'JetBrains Mono', monospace", color: 'text.disabled', fontSize: '0.74rem' }}
           >
             {activities.length === 0
-              ? consoleScope === 'ALL'
-                ? '> No logs recorded yet in SQLite.'
-                : '> No logs recorded yet for this day. Start a sweep from Dashboard or switch to ALL RECENT.'
+              ? '> No logs recorded yet in SQLite.'
               : `> No log lines matching filter "${filter}"${searchText ? ` and "${searchText}"` : ''}.`}
           </Typography>
         </Box>

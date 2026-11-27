@@ -1,5 +1,6 @@
 """Precondition, blackout, and setup helpers for orchestrated hunts."""
 
+from collections.abc import Callable
 from datetime import datetime
 
 from ..contracts import JobSourceName, SearchProfile, SearchProfileResponse
@@ -271,6 +272,16 @@ def _entries_for_source_summary(
             )
         )
     return entries
+
+
+def emit_unit_outcome_logs(
+    outcome: PlannedUnitOutcome,
+    emit_fn: Callable[[str, str, str], None],
+) -> None:
+    """Emit all board-level log entries immediately after one unit finishes."""
+    for summary in outcome.source_summaries:
+        for lvl, src, msg in _entries_for_source_summary(outcome, summary):
+            emit_fn(lvl, src, msg)
 
 
 def collect_unit_log_entries(

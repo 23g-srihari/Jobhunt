@@ -29,6 +29,25 @@ export interface SearchProfilePayload {
   active?: boolean;
 }
 
+const COUNTRY_SUFFIX_RULES: Array<[RegExp, string]> = [
+  [/\b(usa|u\.s\.a\.|united states)\b/i, 'usa'],
+  [/\b(uk|u\.k\.|united kingdom|england|scotland)\b/i, 'uk'],
+  [/\bcanada\b/i, 'canada'],
+  [/\bgermany\b/i, 'germany'],
+  [/\bsingapore\b/i, 'singapore'],
+  [/\baustralia\b/i, 'australia'],
+  [/\b(uae|u\.a\.e\.|dubai|abu dhabi)\b/i, 'uae'],
+];
+
+export function inferCountryCodeFromLocation(location: string): string {
+  for (const [pattern, code] of COUNTRY_SUFFIX_RULES) {
+    if (pattern.test(location)) {
+      return code;
+    }
+  }
+  return 'india';
+}
+
 export function toFrontendTargetRole(profile: BackendSearchProfile): TargetRoleItem {
   const keywords = profile.keywords_list.flatMap((k) =>
     k.keywords
@@ -63,7 +82,7 @@ export function toBackendSearchProfilePayload(item: Partial<TargetRoleItem>): Se
     name: (item.role || kwString).trim(),
     keywords_list: [{ keywords: kwString }],
     location: cleanLocation,
-    country_code: 'india',
+    country_code: inferCountryCodeFromLocation(cleanLocation),
     active: true,
   };
 }

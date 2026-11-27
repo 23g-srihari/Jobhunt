@@ -4,13 +4,11 @@ import json
 import logging
 import os
 import time
-from collections.abc import Mapping
-from datetime import UTC, datetime
 from pathlib import Path
 
-from ...contracts.sources import JobSourceName
 from ..models import SearchUnitState
 from .port import CollectionStateStore
+from .serialization import deserialize_unit_state, serialize_unit_state
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,7 +52,8 @@ class JsonFileCollectionStateStore(CollectionStateStore):
             self._retired = set(raw.get("retired_units", []))
             units_raw = raw.get("units", {})
             self._states = {
-                unit_id: _deserialize_state(data) for unit_id, data in units_raw.items()
+                unit_id: deserialize_unit_state(data)
+                for unit_id, data in units_raw.items()
             }
         except Exception as exc:
             _LOGGER.warning(
@@ -70,7 +69,7 @@ class JsonFileCollectionStateStore(CollectionStateStore):
             "version": 1,
             "retired_units": sorted(self._retired),
             "units": {
-                unit_id: _serialize_state(state)
+                unit_id: serialize_unit_state(state)
                 for unit_id, state in sorted(self._states.items())
             },
         }
@@ -87,95 +86,3 @@ class JsonFileCollectionStateStore(CollectionStateStore):
                 if attempt == 2:
                     raise
                 time.sleep(0.05)
-
-
-def _serialize_state(state: SearchUnitState) -> dict[str, object]:
-    return {
-        "unit_id": state.unit_id,
-        "bootstrapped_at": (
-            state.bootstrapped_at.isoformat() if state.bootstrapped_at else None
-        ),
-        "last_collected_at": (
-            state.last_collected_at.isoformat() if state.last_collected_at else None
-        ),
-        "consecutive_failures": state.consecutive_failures,
-        "completed_sources": sorted(s.value for s in state.completed_sources),
-        "pending_sources": sorted(s.value for s in state.pending_sources),
-        "last_success_by_source": {
-            source.value: dt.isoformat()
-            for source, dt in sorted(state.last_success_by_source.items())
-        },
-        "source_failures": {
-            source.value: count
-            for source, count in sorted(state.source_failures.items())
-        },
-        "quarantined_sources": {
-            source.value: reason
-            for source, reason in sorted(state.quarantined_sources.items())
-        },
-        "active_run_id": state.active_run_id,
-    }
-
-
-def _deserialize_state(data: Mapping[str, object]) -> SearchUnitState:
-    unit_id = str(data["unit_id"])
-    bootstrapped_raw = data.get("bootstrapped_at")
-    last_collected_raw = data.get("last_collected_at")
-    bootstrapped_at = (
-        datetime.fromisoformat(str(bootstrapped_raw)).astimezone(UTC)
-        if bootstrapped_raw
-        else None
-    )
-    last_collected_at = (
-        datetime.fromisoformat(str(last_collected_raw)).astimezone(UTC)
-        if last_collected_raw
-        else None
-    )
-    completed_raw = data.get("completed_sources")
-    completed = (
-        frozenset(JobSourceName(str(s)) for s in completed_raw)
-        if isinstance(completed_raw, (list, tuple, set, frozenset))
-        else frozenset()
-    )
-    pending_raw = data.get("pending_sources")
-    pending = (
-        frozenset(JobSourceName(str(s)) for s in pending_raw)
-        if isinstance(pending_raw, (list, tuple, set, frozenset))
-        else frozenset()
-    )
-    success_raw = data.get("last_success_by_source", {})
-    last_success: dict[JobSourceName, datetime] = {}
-    if isinstance(success_raw, dict):
-        for src, ts in success_raw.items():
-            last_success[JobSourceName(str(src))] = datetime.fromisoformat(
-                str(ts)
-            ).astimezone(UTC)
-
-    source_failures_raw = data.get("source_failures", {})
-    source_failures: dict[JobSourceName, int] = {}
-    if isinstance(source_failures_raw, dict):
-        for src, count in source_failures_raw.items():
-            source_failures[JobSourceName(str(src))] = int(str(count))
-
-    quarantined_raw = data.get("quarantined_sources", {})
-    quarantined: dict[JobSourceName, str] = {}
-    if isinstance(quarantined_raw, dict):
-        for src, reason in quarantined_raw.items():
-            quarantined[JobSourceName(str(src))] = str(reason)
-
-    failures_raw = data.get("consecutive_failures", 0)
-    consecutive_failures = int(str(failures_raw)) if failures_raw else 0
-    return SearchUnitState(
-        unit_id=unit_id,
-        bootstrapped_at=bootstrapped_at,
-        last_collected_at=last_collected_at,
-        consecutive_failures=consecutive_failures,
-        completed_sources=completed,
-        pending_sources=pending,
-        last_success_by_source=last_success,
-        source_failures=source_failures,
-        quarantined_sources=quarantined,
-        active_run_id=(
-            str(data["active_run_id"]) if data.get("active_run_id") else None
-        ),
-    )

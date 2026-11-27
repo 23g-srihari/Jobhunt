@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS search_profiles (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS collection_state (
+    unit_id TEXT PRIMARY KEY,
+    state_json TEXT,
+    retired INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS resumes (
     slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 4),
     custom_name TEXT NOT NULL,

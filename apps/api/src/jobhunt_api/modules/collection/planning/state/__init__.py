@@ -4,6 +4,7 @@ from .file import JsonFileCollectionStateStore
 from .lock import ProcessAlreadyRunningError, acquire_process_lock
 from .memory import InMemoryCollectionStateStore
 from .port import CollectionStateStore
+from .sqlite import SqliteCollectionStateStore
 from .transitions import (
     clear_source_quarantine,
     mark_unit_bootstrapped,
@@ -18,6 +19,7 @@ __all__ = [
     "InMemoryCollectionStateStore",
     "JsonFileCollectionStateStore",
     "ProcessAlreadyRunningError",
+    "SqliteCollectionStateStore",
     "acquire_process_lock",
     "clear_source_quarantine",
     "mark_unit_bootstrapped",

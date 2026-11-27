@@ -1,5 +1,6 @@
 """REST and Server-Sent Event (SSE) endpoints for live log streaming."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Annotated, cast
@@ -49,10 +50,18 @@ async def stream_live_logs(
 
     async def event_generator() -> AsyncIterator[str]:
         yield ": connected\n\n"
-        async for event in broadcaster.subscribe():
-            if await request.is_disconnected():
-                break
-            yield event.to_sse_data()
+        try:
+            async for event in broadcaster.subscribe_with_heartbeat(
+                heartbeat_seconds=2.0
+            ):
+                if await request.is_disconnected():
+                    break
+                if event is None:
+                    yield ": keepalive\n\n"
+                    continue
+                yield event.to_sse_data()
+        except asyncio.CancelledError:
+            return
 
     return StreamingResponse(
         event_generator(),

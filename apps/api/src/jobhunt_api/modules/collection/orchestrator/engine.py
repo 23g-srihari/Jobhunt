@@ -26,8 +26,8 @@ from .models import (
 )
 from .validators import (
     build_crawl_outcome,
-    collect_unit_log_entries,
     create_default_enricher,
+    emit_unit_outcome_logs,
     ensure_aware,
     ensure_not_in_blackout,
     format_diagnostic_error,
@@ -215,6 +215,9 @@ class MasterCollectionOrchestrator:
             collectors=self._collectors,
             state_store=self._state_store,
             clock=self._clock,
+            on_unit_complete=lambda outcome: emit_unit_outcome_logs(
+                outcome, self._emit
+            ),
         )
         result = await asyncio.to_thread(
             service.execute,
@@ -223,8 +226,6 @@ class MasterCollectionOrchestrator:
             results_wanted=results_wanted,
             should_stop=self._should_halt_pipeline,
         )
-        for lvl, src, msg in collect_unit_log_entries(result):
-            self._emit(lvl, src, msg)
         self._abort_if_invalid_mid_sweep("sweep")
         saved_count = self._repo.save_jobs(result.jobs)
         duration = round(time.monotonic() - start_ts, 2)

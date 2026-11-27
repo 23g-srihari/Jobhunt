@@ -34,7 +34,6 @@ interface ResumeStrategyHubProps {
   onToggle: () => void;
   onUpdateResume: (slot: number, updated: Partial<ResumeSlotItem>) => void;
   onClearResume: (slot: number) => void;
-  onSetPrimary?: (slot: number) => void;
 }
 
 export default function ResumeStrategyHub({

@@ -10,19 +10,37 @@ from .models import LogEvent
 
 DEFAULT_RING_BUFFER_SIZE = 500
 DEFAULT_SUBSCRIBER_QUEUE_SIZE = 100
-_Subscriber = tuple[asyncio.AbstractEventLoop, asyncio.Queue[LogEvent]]
+DEFAULT_HEARTBEAT_SECONDS = 2.0
+_Subscriber = tuple[asyncio.AbstractEventLoop, asyncio.Queue[LogEvent | None]]
 
 
-def _enqueue_event(queue: asyncio.Queue[LogEvent], event: LogEvent) -> None:
-    """Push event into subscriber queue, evicting oldest entry if full."""
+def _enqueue_item(queue: asyncio.Queue[LogEvent | None], item: LogEvent | None) -> None:
+    """Push item into subscriber queue, evicting oldest entry if full."""
     try:
-        queue.put_nowait(event)
+        queue.put_nowait(item)
     except asyncio.QueueFull:
         try:
             queue.get_nowait()
-            queue.put_nowait(event)
+            queue.put_nowait(item)
         except asyncio.QueueEmpty, asyncio.QueueFull:
             pass
+
+
+def _dispatch_to_subscribers(
+    subscribers: tuple[_Subscriber, ...], item: LogEvent | None
+) -> None:
+    """Safely enqueue an event or shutdown sentinel across event loops."""
+    try:
+        active_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        active_loop = None
+
+    for sub_loop, queue in subscribers:
+        if active_loop is sub_loop:
+            _enqueue_item(queue, item)
+        elif not sub_loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                sub_loop.call_soon_threadsafe(_enqueue_item, queue, item)
 
 
 class LogEventBroadcaster:
@@ -44,18 +62,14 @@ class LogEventBroadcaster:
         with self._lock:
             self._history.append(event)
             subscribers = tuple(self._subscribers)
+        _dispatch_to_subscribers(subscribers, event)
 
-        try:
-            active_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            active_loop = None
-
-        for sub_loop, queue in subscribers:
-            if active_loop is sub_loop:
-                _enqueue_event(queue, event)
-            elif not sub_loop.is_closed():
-                with contextlib.suppress(RuntimeError):
-                    sub_loop.call_soon_threadsafe(_enqueue_event, queue, event)
+    def close_subscribers(self) -> None:
+        """Signal active subscribers to exit cleanly on server shutdown/reload."""
+        with self._lock:
+            subscribers = tuple(self._subscribers)
+            self._subscribers.clear()
+        _dispatch_to_subscribers(subscribers, None)
 
     def get_history(
         self,
@@ -77,8 +91,16 @@ class LogEventBroadcaster:
 
     async def subscribe(self) -> AsyncGenerator[LogEvent]:
         """Register a new streaming subscriber and yield live events."""
+        async for event in self.subscribe_with_heartbeat(heartbeat_seconds=None):
+            if event is not None:
+                yield event
+
+    async def subscribe_with_heartbeat(
+        self, heartbeat_seconds: float | None = DEFAULT_HEARTBEAT_SECONDS
+    ) -> AsyncGenerator[LogEvent | None]:
+        """Yield live events, or None on heartbeat timeout, exiting on None sentinel."""
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[LogEvent] = asyncio.Queue(
+        queue: asyncio.Queue[LogEvent | None] = asyncio.Queue(
             maxsize=DEFAULT_SUBSCRIBER_QUEUE_SIZE
         )
         entry: _Subscriber = (loop, queue)
@@ -86,8 +108,19 @@ class LogEventBroadcaster:
             self._subscribers.add(entry)
         try:
             while True:
-                event = await queue.get()
-                yield event
+                if heartbeat_seconds is None:
+                    item = await queue.get()
+                else:
+                    try:
+                        item = await asyncio.wait_for(
+                            queue.get(), timeout=heartbeat_seconds
+                        )
+                    except TimeoutError:
+                        yield None
+                        continue
+                if item is None:
+                    break
+                yield item
         finally:
             with self._lock:
                 self._subscribers.discard(entry)

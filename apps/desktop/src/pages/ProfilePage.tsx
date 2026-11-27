@@ -106,13 +106,25 @@ export default function ProfilePage() {
           };
         }
 
-        // Resumes (slots 1 to 4)
-        const builtResumes: ResumeSlotItem[] = [1, 2, 3, 4].map((slotNum) => {
-          if (resumesRes.status === 'fulfilled' && resumesRes.value?.resumes) {
-            const summary = resumesRes.value.resumes.find((r) => r.slot === slotNum);
-            if (summary) {
-              return toFrontendResumeSlot(slotNum, summary);
+        // Resumes (slots 1 to 4) + hydrate markdown details so edits preserve content
+        const summaries = resumesRes.status === 'fulfilled' ? resumesRes.value?.resumes || [] : [];
+        const markdownBySlot = new Map<number, string>();
+        if (summaries.length > 0) {
+          const detailResults = await Promise.allSettled(
+            summaries.map((s) => resumeService.getResume(s.slot))
+          );
+          if (!isMounted) return;
+          for (const res of detailResults) {
+            if (res.status === 'fulfilled') {
+              markdownBySlot.set(res.value.slot, res.value.raw_markdown);
             }
+          }
+        }
+
+        const builtResumes: ResumeSlotItem[] = [1, 2, 3, 4].map((slotNum) => {
+          const summary = summaries.find((r) => r.slot === slotNum);
+          if (summary) {
+            return toFrontendResumeSlot(slotNum, summary, markdownBySlot.get(slotNum));
           }
           return {
             slot: slotNum,
@@ -126,26 +138,6 @@ export default function ProfilePage() {
         // Search profiles
         if (rolesRes.status === 'fulfilled' && rolesRes.value) {
           loadedCandidate.targetRoles = rolesRes.value.map(toFrontendTargetRole);
-        }
-
-        // Fallback to local dev mock only if completely uninitialized in dev mode
-        if (
-          import.meta.env.DEV &&
-          !loadedCandidate.fullName &&
-          loadedCandidate.resumes.every((r) => !r.isConfigured) &&
-          loadedCandidate.targetRoles.length === 0
-        ) {
-          try {
-            const mod = await import('@/mocks/devProfile');
-            if (mod?.DEV_MOCK_PROFILE && isMounted) {
-              setProfile(mod.DEV_MOCK_PROFILE);
-              updateUserIdentity(mod.DEV_MOCK_PROFILE.fullName, mod.DEV_MOCK_PROFILE.avatarUrl);
-              setIsLoading(false);
-              return;
-            }
-          } catch {
-            // No local mock found
-          }
         }
 
         setProfile(loadedCandidate);
@@ -226,7 +218,7 @@ export default function ProfilePage() {
 
       try {
         const saved = await resumeService.saveResumeJson(slot, customName, rawMarkdown, yearsOfExperience);
-        const mapped = toFrontendResumeSlot(slot, saved);
+        const mapped = toFrontendResumeSlot(slot, saved, saved.raw_markdown);
         setProfile((prev) => ({
           ...prev,
           resumes: prev.resumes.map((r) => (r.slot === slot ? mapped : r)),
@@ -267,23 +259,6 @@ export default function ProfilePage() {
           : r
       ),
     }));
-  }, []);
-
-  const handleSetPrimary = useCallback((slot: number) => {
-    setProfile((prev) => {
-      const target = prev.resumes.find((r) => r.slot === slot);
-      const slot1 = prev.resumes.find((r) => r.slot === 1);
-      if (!target || !slot1 || target.slot === 1) return prev;
-
-      return {
-        ...prev,
-        resumes: prev.resumes.map((r) => {
-          if (r.slot === 1) return { ...target, slot: 1 };
-          if (r.slot === slot) return { ...slot1, slot: target.slot };
-          return r;
-        }),
-      };
-    });
   }, []);
 
   // Target Roles & Locations (Bento grid synced to search-profiles API, max 5)
@@ -406,7 +381,6 @@ export default function ProfilePage() {
             onToggle={() => toggleSection('resumes')}
             onUpdateResume={handleUpdateResume}
             onClearResume={handleClearResume}
-            onSetPrimary={handleSetPrimary}
           />
 
           {/* Target Roles & Locations (6-column Bento Grid, 5 slots max, side drawer) */}

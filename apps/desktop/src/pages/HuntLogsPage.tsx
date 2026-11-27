@@ -6,7 +6,6 @@ import NotificationSnackbar from '@/components/common/NotificationSnackbar';
 import {
   ActivityTimeline,
   BoardBreakdownDrawer,
-  ConsoleScope,
   LogFilter,
   MissionArchive,
   SessionHero,
@@ -22,7 +21,7 @@ import {
   LogEventItem,
 } from '@/services/collectionService';
 
-const LOG_FETCH_LIMIT = 500;
+const LOG_FETCH_LIMIT = 2000;
 
 const REFRESH_SOURCES = new Set([
   'ORCHESTRATOR',
@@ -80,8 +79,6 @@ export default function HuntLogsPage() {
   const [purging, setPurging] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [consoleDate, setConsoleDate] = useState<string | null>(null);
-  const [consoleScope, setConsoleScope] = useState<ConsoleScope>('DAY');
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [inspectedBoard, setInspectedBoard] = useState<InspectedBoardState | null>(null);
   const [logFilter, setLogFilter] = useState<LogFilter>('ALL');
@@ -100,32 +97,14 @@ export default function HuntLogsPage() {
 
   const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectedIdsRef = useRef<string[]>([]);
-  const activeLogDateRef = useRef<string | null>(null);
-  const consoleScopeRef = useRef<ConsoleScope>('DAY');
   const isPausedRef = useRef(false);
   const wasDisconnectedRef = useRef(false);
   const fetchSeqRef = useRef(0);
   const queuedEventsRef = useRef<HuntActivityItem[]>([]);
   const consoleBoxRef = useRef<HTMLDivElement>(null);
 
-  const activeLogDate = useMemo(() => {
-    if (selectedIds.length === 0) return null;
-    if (selectedIds.length === 1) return selectedIds[0];
-    if (consoleDate && selectedIds.includes(consoleDate)) return consoleDate;
-    return selectedIds[0];
-  }, [selectedIds, consoleDate]);
-
   selectedIdsRef.current = selectedIds;
-  activeLogDateRef.current = activeLogDate;
-  consoleScopeRef.current = consoleScope;
   isPausedRef.current = isPaused;
-
-  const consoleActivities = useMemo(() => {
-    if (consoleScope === 'ALL' || !activeLogDate) {
-      return allActivities;
-    }
-    return activitiesByDate[activeLogDate] || [];
-  }, [consoleScope, activeLogDate, allActivities, activitiesByDate]);
 
   const markFreshBriefly = useCallback((ids: string[]) => {
     if (ids.length === 0) return;
@@ -177,7 +156,6 @@ export default function HuntLogsPage() {
     const seq = ++fetchSeqRef.current;
     try {
       setLoadingActivities(true);
-      const shouldFetchAll = consoleScope === 'ALL' || selectedIds.length === 0;
       const [dateEntries, recentAll] = await Promise.all([
         Promise.all(
           selectedIds.map(async (dateId) => {
@@ -185,9 +163,7 @@ export default function HuntLogsPage() {
             return [dateId, items] as const;
           })
         ),
-        shouldFetchAll
-          ? collectionService.getHuntActivities(LOG_FETCH_LIMIT, undefined)
-          : Promise.resolve(null),
+        collectionService.getHuntActivities(LOG_FETCH_LIMIT, undefined),
       ]);
 
       if (seq !== fetchSeqRef.current) return;
@@ -201,9 +177,7 @@ export default function HuntLogsPage() {
           return next;
         });
       }
-      if (recentAll !== null) {
-        setAllActivities(recentAll);
-      }
+      setAllActivities(recentAll);
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to load log stream';
@@ -213,7 +187,7 @@ export default function HuntLogsPage() {
         setLoadingActivities(false);
       }
     }
-  }, [selectedIds, consoleScope]);
+  }, [selectedIds]);
 
   useEffect(() => {
     void fetchSessions(false);
@@ -238,9 +212,7 @@ export default function HuntLogsPage() {
         grouped[eventDate].push(item);
       }
 
-      const relevantDates = Object.keys(grouped).filter(
-        (d) => selectedIdsRef.current.includes(d) || d === activeLogDateRef.current
-      );
+      const relevantDates = Object.keys(grouped).filter((d) => selectedIdsRef.current.includes(d));
       if (relevantDates.length > 0) {
         setActivitiesByDate((prev) => {
           const next = { ...prev };
@@ -251,103 +223,128 @@ export default function HuntLogsPage() {
         });
       }
 
-      const currentDay = activeLogDateRef.current;
-      const visibleIds = items
-        .filter((item) => {
-          if (consoleScopeRef.current === 'ALL' || !currentDay) return true;
-          const eventDate = toLocalDateKey(item.timestamp);
-          return !eventDate || eventDate === currentDay;
-        })
-        .map((item) => item.id);
-      markFreshBriefly(visibleIds);
+      markFreshBriefly(items.map((item) => item.id));
     },
     [markFreshBriefly]
   );
 
+  const callbacksRef = useRef({
+    applyEventsToState,
+    fetchActivities,
+    fetchSessions,
+    fetchStorageStats,
+  });
+  callbacksRef.current = {
+    applyEventsToState,
+    fetchActivities,
+    fetchSessions,
+    fetchStorageStats,
+  };
+
   useEffect(() => {
-    const streamUrl = collectionService.getLogStreamUrl();
-    const eventSource = new EventSource(streamUrl);
+    let unmounted = false;
+    let eventSource: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    eventSource.onopen = () => {
-      setLiveConnected(true);
-      if (wasDisconnectedRef.current) {
-        wasDisconnectedRef.current = false;
-        void fetchSessions(false);
-        void fetchActivities();
-        void fetchStorageStats();
-      }
+    const scheduleReconnect = () => {
+      if (unmounted || reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, 2000);
     };
 
-    eventSource.onerror = () => {
-      setLiveConnected(false);
-      wasDisconnectedRef.current = true;
-    };
+    const connect = () => {
+      if (unmounted) return;
+      const streamUrl = collectionService.getLogStreamUrl();
+      const source = new EventSource(streamUrl);
+      eventSource = source;
 
-    eventSource.onmessage = (event) => {
-      setLiveConnected(true);
-      try {
-        const parsed = JSON.parse(event.data) as LogEventItem;
-        if (!parsed || !parsed.message) return;
+      source.onopen = () => {
+        if (unmounted) return;
+        setLiveConnected(true);
+        if (wasDisconnectedRef.current) {
+          wasDisconnectedRef.current = false;
+          void callbacksRef.current.fetchSessions(false);
+          void callbacksRef.current.fetchActivities();
+          void callbacksRef.current.fetchStorageStats();
+        }
+      };
 
-        const normalizedSource = (parsed.source || 'SYSTEM').toUpperCase();
-        const normalizedLevel = (parsed.level || 'INFO').toUpperCase();
-        const newItem: HuntActivityItem = {
-          id: `sse-${parsed.timestamp}-${normalizedSource}-${parsed.message}`,
-          timestamp: parsed.timestamp,
-          level: normalizedLevel,
-          source: normalizedSource,
-          message: parsed.message,
-        };
-
-        const currentDay = activeLogDateRef.current;
-        const eventDate = toLocalDateKey(parsed.timestamp);
-        const matchesRelevant =
-          consoleScopeRef.current === 'ALL' ||
-          !currentDay ||
-          !eventDate ||
-          selectedIdsRef.current.includes(eventDate);
-
-        if (isPausedRef.current) {
-          if (matchesRelevant) {
-            queuedEventsRef.current = [newItem, ...queuedEventsRef.current].slice(0, LOG_FETCH_LIMIT);
-            setQueuedCount(queuedEventsRef.current.length);
+      source.onerror = () => {
+        if (unmounted) return;
+        setLiveConnected(false);
+        wasDisconnectedRef.current = true;
+        if (source.readyState === EventSource.CLOSED) {
+          source.close();
+          if (eventSource === source) {
+            eventSource = null;
           }
-          return;
+          scheduleReconnect();
         }
+      };
 
-        applyEventsToState([newItem]);
+      source.onmessage = (event) => {
+        if (unmounted) return;
+        setLiveConnected(true);
+        try {
+          const parsed = JSON.parse(event.data) as LogEventItem;
+          if (!parsed || !parsed.message) return;
 
-        const msg = parsed.message.toLowerCase();
-        const isAlert = normalizedLevel === 'ERROR' || normalizedLevel === 'WARNING';
-        const isAiMilestone =
-          normalizedSource === 'AI_MATCHER' &&
-          (msg.includes('finished') ||
-            msg.includes('completed') ||
-            msg.includes('approved') ||
-            msg.includes('halted'));
-        if (isAlert || REFRESH_SOURCES.has(normalizedSource) || isAiMilestone) {
-          if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
-          sseRefreshTimerRef.current = setTimeout(() => {
-            void fetchSessions(false);
-            void fetchStorageStats();
-          }, 1200);
+          const normalizedSource = (parsed.source || 'SYSTEM').toUpperCase();
+          const normalizedLevel = (parsed.level || 'INFO').toUpperCase();
+          const newItem: HuntActivityItem = {
+            id: `sse-${parsed.timestamp}-${normalizedSource}-${parsed.message}`,
+            timestamp: parsed.timestamp,
+            level: normalizedLevel,
+            source: normalizedSource,
+            message: parsed.message,
+          };
+
+          if (isPausedRef.current) {
+            queuedEventsRef.current = [newItem, ...queuedEventsRef.current].slice(
+              0,
+              LOG_FETCH_LIMIT
+            );
+            setQueuedCount(queuedEventsRef.current.length);
+            return;
+          }
+
+          callbacksRef.current.applyEventsToState([newItem]);
+
+          const msg = parsed.message.toLowerCase();
+          const isAlert = normalizedLevel === 'ERROR' || normalizedLevel === 'WARNING';
+          const isAiMilestone =
+            normalizedSource === 'AI_MATCHER' &&
+            (msg.includes('finished') ||
+              msg.includes('completed') ||
+              msg.includes('approved') ||
+              msg.includes('halted'));
+          if (isAlert || REFRESH_SOURCES.has(normalizedSource) || isAiMilestone) {
+            if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
+            sseRefreshTimerRef.current = setTimeout(() => {
+              void callbacksRef.current.fetchSessions(false);
+              void callbacksRef.current.fetchStorageStats();
+            }, 1200);
+          }
+        } catch {
+          // Ignore keep-alive or malformed SSE frames
         }
-      } catch {
-        // Ignore keep-alive or malformed SSE frames
-      }
+      };
     };
+
+    connect();
 
     return () => {
+      unmounted = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
-      eventSource.close();
+      eventSource?.close();
       setLiveConnected(false);
     };
-  }, [applyEventsToState, fetchActivities, fetchSessions, fetchStorageStats]);
+  }, []);
 
   const handleToggleSession = (id: string) => {
-    queuedEventsRef.current = [];
-    setQueuedCount(0);
-    setConsoleScope('DAY');
     setInspectedBoard(null);
     setSelectedIds((prev) => {
       if (prev.includes(id)) {
@@ -362,8 +359,6 @@ export default function HuntLogsPage() {
   };
 
   const handleClearComparison = () => {
-    queuedEventsRef.current = [];
-    setQueuedCount(0);
     setInspectedBoard(null);
     setSelectedIds((prev) => prev.slice(0, 1));
   };
@@ -384,9 +379,7 @@ export default function HuntLogsPage() {
     }
   };
 
-  const handleFilterBoardLogs = (source: LogFilter, dateId: string) => {
-    setConsoleDate(dateId);
-    setConsoleScope('DAY');
+  const handleFilterBoardLogs = (source: LogFilter) => {
     setLogFilter(source);
     setInspectedBoard(null);
     setTimeout(() => {
@@ -534,17 +527,9 @@ export default function HuntLogsPage() {
 
             <Box ref={consoleBoxRef}>
               <ActivityTimeline
-                activities={consoleActivities}
+                activities={allActivities}
                 loading={loadingActivities}
                 liveConnected={liveConnected}
-                selectedDate={activeLogDate}
-                consoleScope={consoleScope}
-                onConsoleScopeChange={setConsoleScope}
-                compareDateOptions={isComparing ? selectedSessions.map((s) => s.id) : []}
-                onSwitchConsoleDate={(dateId) => {
-                  setConsoleDate(dateId);
-                  setConsoleScope('DAY');
-                }}
                 filter={logFilter}
                 onFilterChange={setLogFilter}
                 isPaused={isPaused}
@@ -569,7 +554,7 @@ export default function HuntLogsPage() {
           onSelectBoard={(source) =>
             setInspectedBoard((prev) => (prev ? { ...prev, source } : null))
           }
-          onFilterBoardLogs={handleFilterBoardLogs}
+          onFilterBoardLogs={(source) => handleFilterBoardLogs(source)}
         />
 
         <MissionArchive
@@ -578,12 +563,8 @@ export default function HuntLogsPage() {
           sessions={sessions}
           selectedIds={selectedIds}
           onSelectSession={(id) => {
-            queuedEventsRef.current = [];
-            setQueuedCount(0);
-            setConsoleScope('DAY');
             setInspectedBoard(null);
             setSelectedIds([id]);
-            setConsoleDate(id);
             setArchiveOpen(false);
           }}
           storageStats={storageStats}

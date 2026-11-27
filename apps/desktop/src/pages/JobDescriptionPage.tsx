@@ -15,7 +15,7 @@ import StarIcon from '@mui/icons-material/Star';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import AppLayout from '@/components/layout/AppLayout';
 import NotificationSnackbar from '@/components/common/NotificationSnackbar';
-import { Activity, Job, JobStatus, Referral } from '@/types/job';
+import { Activity, Job, JobStatus } from '@/types/job';
 import { getStatusConfig } from '@/constants/jobs';
 import {
   collectionService,
@@ -54,8 +54,6 @@ export default function JobDescriptionPage() {
   const [activeTab, setActiveTab] = useState(0);
   const [recentLogs, setRecentLogs] = useState<LogEventItem[]>([]);
   const [candidateName, setCandidateName] = useState('');
-  const [referrals, setReferrals] = useState<Referral[]>([]);
-  const [selectedReferral, setSelectedReferral] = useState<Referral | null>(null);
   const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
     open: false,
     message: '',
@@ -75,8 +73,6 @@ export default function JobDescriptionPage() {
       setJob(mapped);
       setStatus(mapped.status);
       setNotes(mapped.notes || '');
-      setReferrals(mapped.referrals || []);
-      setSelectedReferral(mapped.referrals?.[0] || null);
       setRecentLogs(logsRes);
       if (profileRes?.full_name) {
         setCandidateName(profileRes.full_name);
@@ -165,20 +161,6 @@ export default function JobDescriptionPage() {
 
     return items;
   }, [job, recentLogs]);
-
-  const handleReferralAction = (referral: Referral, action: 'linkedin' | 'email') => {
-    if (action === 'linkedin' && job?.sourceUrl) {
-      window.open(job.sourceUrl, '_blank');
-    } else if (action === 'email' && referral.email) {
-      window.location.href = `mailto:${referral.email}?subject=Referral Request - ${job?.company}`;
-    }
-  };
-
-  const handleUpdateReferralStatus = (referralId: string, referralStatus: Referral['status']) => {
-    setReferrals((prev) =>
-      prev.map((r) => (r.id === referralId ? { ...r, status: referralStatus } : r))
-    );
-  };
 
   const handleSaveNotes = async () => {
     if (!job) return;
@@ -306,12 +288,7 @@ export default function JobDescriptionPage() {
             {activeTab === 2 && (
               <ReferralsTab
                 job={job}
-                referrals={referrals}
-                selectedReferral={selectedReferral}
                 candidateName={candidateName}
-                onSelectReferral={setSelectedReferral}
-                onUpdateReferralStatus={handleUpdateReferralStatus}
-                onAction={handleReferralAction}
               />
             )}
             {activeTab === 3 && (

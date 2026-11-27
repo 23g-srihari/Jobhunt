@@ -30,7 +30,7 @@ interface BoardBreakdownDrawerProps {
   boardSource: string | null;
   slotLabel?: string;
   onSelectBoard: (source: string) => void;
-  onFilterBoardLogs: (source: LogFilter, dateId: string) => void;
+  onFilterBoardLogs: (source: LogFilter) => void;
 }
 
 function toBoardLogFilter(source: string): LogFilter {
@@ -167,7 +167,7 @@ export function BoardBreakdownDrawer({
             size="small"
             variant="outlined"
             startIcon={<FilterListIcon sx={{ fontSize: 13 }} />}
-            onClick={() => onFilterBoardLogs(toBoardLogFilter(inspectedBoard.source), session.id)}
+            onClick={() => onFilterBoardLogs(toBoardLogFilter(inspectedBoard.source))}
             sx={{
               height: 24,
               px: 1,
