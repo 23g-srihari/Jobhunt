@@ -3,6 +3,7 @@ import { Box, Typography } from '@mui/material';
 import DashboardIcon from '@mui/icons-material/Dashboard';
 import WorkIcon from '@mui/icons-material/Work';
 import PersonIcon from '@mui/icons-material/Person';
+import TerminalIcon from '@mui/icons-material/Terminal';
 import SettingsIcon from '@mui/icons-material/Settings';
 import LogoutIcon from '@mui/icons-material/Logout';
 import { useUserProfile } from '@/context/UserProfileContext';
@@ -26,7 +27,8 @@ const navItems = [
   { num: '01', label: 'Dashboard', icon: <DashboardIcon sx={{ fontSize: 20 }} />, path: '/dashboard' },
   { num: '02', label: 'Jobs', icon: <WorkIcon sx={{ fontSize: 20 }} />, path: '/jobs' },
   { num: '03', label: 'Profile', icon: <PersonIcon sx={{ fontSize: 20 }} />, path: '/profile' },
-  { num: '04', label: 'Settings', icon: <SettingsIcon sx={{ fontSize: 20 }} />, path: '/settings' },
+  { num: '04', label: 'Hunt Logs', icon: <TerminalIcon sx={{ fontSize: 20 }} />, path: '/hunt-logs' },
+  { num: '05', label: 'Settings', icon: <SettingsIcon sx={{ fontSize: 20 }} />, path: '/settings' },
 ] as const;
 
 export default function Sidebar({ onClose, mobile }: SidebarProps) {

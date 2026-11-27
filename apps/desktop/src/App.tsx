@@ -5,6 +5,7 @@ import DashboardPage from '@/pages/DashboardPage';
 import JobsPage from '@/pages/JobsPage';
 import JobDescriptionPage from '@/pages/JobDescriptionPage';
 import ProfilePage from '@/pages/ProfilePage';
+import HuntLogsPage from '@/pages/HuntLogsPage';
 import SettingsPage from '@/pages/SettingsPage';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { UserProfileProvider } from '@/context/UserProfileContext';
@@ -47,6 +48,7 @@ function AppContent() {
       <Route path="/jobs" element={<JobsPage />} />
       <Route path="/job-description" element={<JobDescriptionPage />} />
       <Route path="/profile" element={<ProfilePage />} />
+      <Route path="/hunt-logs" element={<HuntLogsPage />} />
       <Route path="/settings" element={<SettingsPage />} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>

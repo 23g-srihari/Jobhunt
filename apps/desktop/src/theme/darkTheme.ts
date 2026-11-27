@@ -79,23 +79,30 @@ export const darkTheme = createTheme({
   components: {
     MuiCssBaseline: {
       styleOverrides: {
-        body: {
-          backgroundColor: '#050505',
-          color: '#FFFFFF',
-          margin: 0,
-          padding: 0,
-          overflowX: 'hidden',
+        '*': {
+          scrollbarWidth: 'thin',
+          scrollbarColor: '#262626 transparent',
           '&::-webkit-scrollbar': {
-            width: 4,
-            height: 4,
+            width: 5,
+            height: 5,
           },
           '&::-webkit-scrollbar-track': {
             background: 'transparent',
           },
           '&::-webkit-scrollbar-thumb': {
             backgroundColor: '#262626',
-            borderRadius: 2,
+            borderRadius: 999,
           },
+          '&::-webkit-scrollbar-thumb:hover': {
+            backgroundColor: '#3F3F46',
+          },
+        },
+        body: {
+          backgroundColor: '#050505',
+          color: '#FFFFFF',
+          margin: 0,
+          padding: 0,
+          overflowX: 'hidden',
         },
       },
     },

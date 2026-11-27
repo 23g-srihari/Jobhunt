@@ -41,6 +41,69 @@ export interface LogEventItem {
   message: string;
 }
 
+export interface HuntTopHit {
+  job_id: string;
+  title: string;
+  company: string;
+  url: string;
+  match_score: number;
+}
+
+export interface HuntRejection {
+  job_id: string;
+  title: string;
+  company: string;
+  reason: string;
+  status: 'DISCARDED' | 'FAILED' | string;
+}
+
+export interface HuntPlatformBreakdown {
+  name: string;
+  source: string;
+  directive: string;
+  yield: number;
+  qualified: number;
+  top_hits: HuntTopHit[];
+  rejections: HuntRejection[];
+}
+
+export interface HuntSession {
+  id: string;
+  start_time: string;
+  status: 'COMPLETED' | 'ACTIVE' | 'HALTED' | string;
+  mode: 'AUTONOMOUS' | 'TACTICAL' | string;
+  jobs_scanned: number;
+  jobs_enriched: number;
+  jobs_classified: number;
+  matches_found: number;
+  location: string;
+  platforms: HuntPlatformBreakdown[];
+}
+
+export interface HuntActivityItem {
+  id: string;
+  timestamp: string;
+  level: string;
+  source: string;
+  message: string;
+}
+
+export interface HuntStorageStats {
+  db_size_bytes: number;
+  raw_jobs_count: number;
+  approved_jobs_count: number;
+  logs_count: number;
+  retention_days: number;
+}
+
+export interface HuntPurgeResult {
+  purged_jobs: number;
+  purged_logs: number;
+  db_size_bytes_before: number;
+  db_size_bytes_after: number;
+  retention_days: number;
+}
+
 export interface StartReadinessResponse {
   can_start: boolean;
   total_resumes: number;
@@ -78,6 +141,33 @@ export const collectionService = {
     const params = new URLSearchParams({ limit: String(limit) });
     if (source) params.set('source', source);
     return apiRequest<LogEventItem[]>(`/logs?${params.toString()}`);
+  },
+
+  async getHuntSessions(limit = 30): Promise<HuntSession[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    const res = await apiRequest<{ sessions: HuntSession[] }>(`/hunt/sessions?${params.toString()}`);
+    return res.sessions || [];
+  },
+
+  async getHuntActivities(limit = 100, date?: string): Promise<HuntActivityItem[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (date) params.set('date', date);
+    const res = await apiRequest<{ activities: HuntActivityItem[] }>(
+      `/hunt/activities?${params.toString()}`
+    );
+    return res.activities || [];
+  },
+
+  async getHuntStorageStats(): Promise<HuntStorageStats> {
+    return apiRequest<HuntStorageStats>('/hunt/storage/stats');
+  },
+
+  async purgeHuntStorage(retentionDays = 20): Promise<HuntPurgeResult> {
+    const params = new URLSearchParams({ retention_days: String(retentionDays) });
+    return apiRequest<HuntPurgeResult>(`/hunt/maintenance/purge?${params.toString()}`, {
+      method: 'POST',
+      timeout: 60000,
+    });
   },
 
   getLogStreamUrl(): string {
