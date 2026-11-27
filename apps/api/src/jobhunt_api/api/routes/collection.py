@@ -8,10 +8,16 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ...config import settings
-from ...modules.collection.adapters.jobspy import JobSpyPatchManager, PatchUpgradeStatus
+from ...modules.collection.adapters.jobspy import (
+    JobSpyPatchManager,
+    PatchUpgradeResult,
+    PatchUpgradeStatus,
+    check_jobspy_update,
+)
 from ...modules.collection.contracts import JobSourceName
 from ...modules.collection.job_source import JobSource
 from ...modules.collection.observability import LogEvent
+from ...modules.collection.orchestrator.notifier import push_notification
 from ...modules.collection.planning import (
     CollectionPlan,
     CollectionPlanner,
@@ -19,9 +25,11 @@ from ...modules.collection.planning import (
     PlannedCollectionService,
 )
 from ...modules.collection.profiles.service import SearchProfileService
+from ...modules.collection.storage import NotificationInput
 from ..schemas.collection import (
     CollectionPlanResponse,
     CollectionResponse,
+    JobSpyUpdateCheckResponse,
     PatchUpgradeRequest,
     PatchUpgradeResponse,
     SourceQuarantineView,
@@ -60,6 +68,36 @@ def _emit_collector_log(request: Request, level: str, message: str) -> None:
     if repo is not None:
         with contextlib.suppress(Exception):
             repo.save_log(level=level, source="COLLECTOR", message=message)
+
+
+def _emit_patch_notification(request: Request, result: PatchUpgradeResult) -> None:
+    repo = getattr(request.app.state, "repository", None)
+    broadcaster = getattr(request.app.state, "log_broadcaster", None)
+    if result.status == PatchUpgradeStatus.PATCH_VERIFIED:
+        push_notification(
+            repo,
+            broadcaster,
+            NotificationInput(
+                title="JobSpy Engine Verified",
+                message=result.message,
+                notif_type="sync",
+                action_route="/settings",
+            ),
+        )
+    elif result.status in (
+        PatchUpgradeStatus.PATCH_PROBE_FAILED,
+        PatchUpgradeStatus.UPGRADE_FAILED,
+    ):
+        push_notification(
+            repo,
+            broadcaster,
+            NotificationInput(
+                title="JobSpy Patch Warning",
+                message=result.message,
+                notif_type="warning",
+                action_route="/settings",
+            ),
+        )
 
 
 def _patch_result_log_level(status: PatchUpgradeStatus) -> str:
@@ -178,6 +216,46 @@ def get_sources_status(
 
 
 @router.post(
+    "/sources/check-update",
+    response_model=JobSpyUpdateCheckResponse,
+    status_code=HTTPStatus.OK,
+    summary="Check PyPI for newer python-jobspy releases without installing",
+)
+def check_sources_update(request: Request) -> JobSpyUpdateCheckResponse:
+    """Perform a read-only PyPI lookup and emit a deduplicated update notice."""
+    checker = getattr(request.app.state, "jobspy_update_checker", None)
+    check_result = checker() if callable(checker) else check_jobspy_update()
+    notified = False
+    if check_result.update_available and check_result.latest_version:
+        repo = getattr(request.app.state, "repository", None)
+        broadcaster = getattr(request.app.state, "log_broadcaster", None)
+        latest = check_result.latest_version
+        installed = check_result.installed_version
+        notified = push_notification(
+            repo,
+            broadcaster,
+            NotificationInput(
+                title="JobSpy Patch Available",
+                message=(
+                    f"python-jobspy v{latest} is available on PyPI "
+                    f"(installed v{installed}). Update in Settings."
+                ),
+                notif_type="sync",
+                action_route="/settings",
+                dedupe_key=f"jobspy-patch-{latest}",
+            ),
+        )
+    return JobSpyUpdateCheckResponse(
+        installed_version=check_result.installed_version,
+        latest_version=check_result.latest_version,
+        update_available=check_result.update_available,
+        checked=check_result.checked,
+        notified=notified,
+        message=check_result.message,
+    )
+
+
+@router.post(
     "/sources/upgrade-and-verify",
     response_model=PatchUpgradeResponse,
     status_code=HTTPStatus.OK,
@@ -211,6 +289,7 @@ def upgrade_and_verify_sources(
         f"JobSpy patch/probe [{result.status.value}] "
         f"(v{result.previous_version} -> v{result.current_version}): {result.message}",
     )
+    _emit_patch_notification(request, result)
     return PatchUpgradeResponse(
         status=result.status.value,
         previous_version=result.previous_version,
@@ -252,6 +331,7 @@ def upgrade_and_verify_specific_source(
         f"JobSpy patch/probe for {source.value} [{result.status.value}]: "
         f"{result.message}",
     )
+    _emit_patch_notification(request, result)
     return PatchUpgradeResponse(
         status=result.status.value,
         previous_version=result.previous_version,

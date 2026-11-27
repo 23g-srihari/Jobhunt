@@ -9,6 +9,7 @@ import HuntLogsPage from '@/pages/HuntLogsPage';
 import SettingsPage from '@/pages/SettingsPage';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { UserProfileProvider } from '@/context/UserProfileContext';
+import { NotificationProvider } from '@/context/NotificationContext';
 import PinLockScreen from '@/components/auth/PinLockScreen';
 
 function EngineConnectionScreen({
@@ -145,7 +146,9 @@ export default function App() {
       <CssBaseline />
       <AuthProvider>
         <UserProfileProvider>
-          <AppContent />
+          <NotificationProvider>
+            <AppContent />
+          </NotificationProvider>
         </UserProfileProvider>
       </AuthProvider>
     </ThemeProvider>

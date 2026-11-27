@@ -9,16 +9,22 @@ from uuid import uuid4
 
 from ..contracts import SearchProfile
 from ..job_source import JobSource
+from ..observability import LogEventBroadcaster
 from ..planning import CollectionPlanner, CollectionStateStore, PlannedCollectionService
 from ..planning.models import CollectionMode
 from ..runners import EnrichmentRunReport, JobDescriptionEnricher
 from ..scheduler import BoundedCollectionScheduler, SchedulerAction
-from ..storage import JobHuntRepository
+from ..storage import JobHuntRepository, NotificationInput
 from .bootstrap import PIPELINE_PRECONDITION_ERRORS
 from .models import (
     BlackoutBlockedError,
     CrawlRunOutcome,
     SchedulerControlResponse,
+)
+from .notifier import (
+    collect_quarantined_sources,
+    notify_newly_quarantined,
+    push_notification,
 )
 from .validators import (
     build_crawl_outcome,
@@ -43,6 +49,7 @@ class SweepDependencies:
     should_halt: Callable[[], bool]
     abort_if_invalid: Callable[[str], None]
     is_halted: Callable[[], bool]
+    broadcaster: LogEventBroadcaster | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +68,22 @@ class SlotLoopHooks:
     run_enrich: Callable[[], Awaitable[object]]
     run_match: Callable[[], Awaitable[None]]
     run_slot: Callable[[str], Awaitable[None]]
+    notify: Callable[[NotificationInput], None] | None = None
+
+
+def _send_slot_notification(hooks: SlotLoopHooks, entry: NotificationInput) -> None:
+    if hooks.notify is not None:
+        hooks.notify(entry)
+
+
+def _format_slot_summary(slot_id: str, crawl_result: object) -> str:
+    if isinstance(crawl_result, CrawlRunOutcome):
+        return (
+            f"Slot {slot_id} completed: {crawl_result.unique_jobs_saved} new jobs "
+            f"saved ({crawl_result.duplicate_jobs_skipped} duplicates skipped across "
+            f"{crawl_result.batches_crawled} batch(es))."
+        )
+    return f"Incremental slot {slot_id} finished crawl, enrichment, and AI matching."
 
 
 async def execute_planned_sweep(
@@ -82,6 +105,7 @@ async def execute_planned_sweep(
     planner = CollectionPlanner(deps.state_store, clock=deps.clock)
     planner.synchronize_retirements(profiles)
     plan = planner.plan(profiles)
+    quarantined_before = collect_quarantined_sources(deps.state_store.list_states())
     deps.emit(
         "INFO",
         "ORCHESTRATOR",
@@ -100,6 +124,12 @@ async def execute_planned_sweep(
         run_id=run_id,
         results_wanted=results_wanted,
         should_stop=deps.should_halt,
+    )
+    notify_newly_quarantined(
+        deps.repo,
+        deps.broadcaster,
+        quarantined_before,
+        deps.state_store.list_states(),
     )
     deps.abort_if_invalid("sweep")
     saved_count = deps.repo.save_jobs(result.jobs)
@@ -148,6 +178,16 @@ async def run_guarded_sweep(
     except Exception as exc:
         err = format_diagnostic_error(exc)
         deps.emit("ERROR", "ORCHESTRATOR", f"Sweep {run_id} failed: {err}")
+        push_notification(
+            deps.repo,
+            deps.broadcaster,
+            NotificationInput(
+                title="Collection Sweep Error",
+                message=f"Sweep {run_id} failed: {err}",
+                notif_type="error",
+                action_route="/hunt-logs",
+            ),
+        )
         raise
 
 
@@ -168,6 +208,7 @@ async def execute_matching_stage(
     *,
     is_stopped: Callable[[], bool],
     emit: Callable[[str, str, str], None],
+    notify: Callable[[NotificationInput], None] | None = None,
 ) -> None:
     """Run AI job matching batch safely, emitting clear logs on failure."""
     if matching_engine is None or is_stopped():
@@ -182,6 +223,15 @@ async def execute_matching_stage(
     except Exception as exc:
         err = format_diagnostic_error(exc)
         emit("ERROR", "ORCHESTRATOR", f"Automated AI matching error: {err}")
+        if notify is not None:
+            notify(
+                NotificationInput(
+                    title="AI Matching Error",
+                    message=err,
+                    notif_type="error",
+                    action_route="/settings",
+                )
+            )
 
 
 async def execute_slot_pipeline(hooks: SlotLoopHooks, slot_id: str) -> None:
@@ -189,7 +239,7 @@ async def execute_slot_pipeline(hooks: SlotLoopHooks, slot_id: str) -> None:
     hooks.set_stage("INCREMENTAL", "CRAWLING")
     try:
         hooks.scheduler.mark_started()
-        await hooks.run_crawl()
+        crawl_result = await hooks.run_crawl()
         hooks.scheduler.mark_completed(slot_id)
         if not hooks.should_halt():
             hooks.set_stage("INCREMENTAL", "ENRICHING")
@@ -198,14 +248,42 @@ async def execute_slot_pipeline(hooks: SlotLoopHooks, slot_id: str) -> None:
             hooks.set_stage("INCREMENTAL", "AI_MATCHING")
             await hooks.run_match()
         hooks.emit("INFO", "SCHEDULER", f"Slot {slot_id} finished.")
+        if not hooks.should_halt():
+            _send_slot_notification(
+                hooks,
+                NotificationInput(
+                    title=f"Incremental Slot {slot_id} Complete",
+                    message=_format_slot_summary(slot_id, crawl_result),
+                    notif_type="crawl",
+                    action_route="/jobs",
+                ),
+            )
     except PIPELINE_PRECONDITION_ERRORS as exc:
         hooks.emit("ERROR", "SCHEDULER", f"Scheduler stopped: {exc}")
         hooks.mark_stopped()
         hooks.scheduler.mark_failed()
+        _send_slot_notification(
+            hooks,
+            NotificationInput(
+                title="Incremental Crawl Halted",
+                message=str(exc),
+                notif_type="error",
+                action_route="/profile",
+            ),
+        )
     except Exception as exc:
         err = format_diagnostic_error(exc)
         hooks.emit("ERROR", "SCHEDULER", f"Slot {slot_id} failed: {err}")
         hooks.scheduler.mark_failed()
+        _send_slot_notification(
+            hooks,
+            NotificationInput(
+                title=f"Slot {slot_id} Failed",
+                message=err,
+                notif_type="error",
+                action_route="/hunt-logs",
+            ),
+        )
     finally:
         hooks.reset_stage()
 

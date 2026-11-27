@@ -8,6 +8,7 @@ from datetime import datetime
 from ..planning import CollectionPlanner, CollectionStateStore
 from ..planning.models import CollectionMode
 from ..profiles.service import SearchProfileService
+from ..storage import NotificationInput
 from .models import (
     ConfigurationLimitExceededError,
     NoActiveBatchesError,
@@ -44,6 +45,12 @@ class BootstrapHooks:
     run_enrich: Callable[[], Awaitable[object]]
     run_match: Callable[[], Awaitable[None]]
     finish: Callable[[], None]
+    notify: Callable[[NotificationInput], None] | None = None
+
+
+def _send_notification(hooks: BootstrapHooks, entry: NotificationInput) -> None:
+    if hooks.notify is not None:
+        hooks.notify(entry)
 
 
 def inspect_bootstrap_summary(
@@ -87,6 +94,15 @@ def has_configured_ai_key(settings_manager: object | None) -> bool:
 def _emit_bootstrap_completion_log(hooks: BootstrapHooks) -> None:
     if hooks.should_halt():
         hooks.emit("WARNING", "ORCHESTRATOR", "Bootstrap pipeline stopped cleanly.")
+        _send_notification(
+            hooks,
+            NotificationInput(
+                title="Bootstrap Crawl Stopped",
+                message="Bootstrap pipeline stopped before completing all stages.",
+                notif_type="warning",
+                action_route="/hunt-logs",
+            ),
+        )
         return
     summary = hooks.get_summary()
     if summary.is_bootstrap_complete:
@@ -96,12 +112,36 @@ def _emit_bootstrap_completion_log(hooks: BootstrapHooks) -> None:
             f"Bootstrap completed ({summary.bootstrapped_units}/"
             f"{summary.total_units} batches). Click Start Incremental Crawl next.",
         )
+        _send_notification(
+            hooks,
+            NotificationInput(
+                title="Bootstrap Crawl Complete",
+                message=(
+                    f"Completed {summary.bootstrapped_units}/{summary.total_units} "
+                    "search batch(es). Ready to start Incremental Crawl."
+                ),
+                notif_type="crawl",
+                action_route="/dashboard",
+            ),
+        )
         return
     hooks.emit(
         "WARNING",
         "ORCHESTRATOR",
         f"Bootstrap sweep finished with {summary.pending_bootstrap_units} batch(es) "
         "still pending bootstrap (check board warnings/errors).",
+    )
+    _send_notification(
+        hooks,
+        NotificationInput(
+            title="Bootstrap Needs Retry",
+            message=(
+                f"{summary.pending_bootstrap_units} batch(es) still need bootstrap "
+                "due to board errors or rate throttles."
+            ),
+            notif_type="warning",
+            action_route="/hunt-logs",
+        ),
     )
 
 
@@ -112,6 +152,15 @@ async def execute_bootstrap_stages(hooks: BootstrapHooks, results_wanted: int) -
         await hooks.run_crawl(results_wanted)
         if hooks.should_halt():
             hooks.emit("WARNING", "ORCHESTRATOR", "Bootstrap halted before enrichment.")
+            _send_notification(
+                hooks,
+                NotificationInput(
+                    title="Bootstrap Crawl Stopped",
+                    message="Bootstrap crawl stopped before enrichment phase.",
+                    notif_type="warning",
+                    action_route="/hunt-logs",
+                ),
+            )
             return
 
         hooks.set_phase("ENRICHING")
@@ -123,6 +172,15 @@ async def execute_bootstrap_stages(hooks: BootstrapHooks, results_wanted: int) -
         await hooks.run_enrich()
         if hooks.should_halt():
             hooks.emit("WARNING", "ORCHESTRATOR", "Bootstrap halted before AI match.")
+            _send_notification(
+                hooks,
+                NotificationInput(
+                    title="Bootstrap Crawl Stopped",
+                    message="Bootstrap pipeline stopped before AI matching phase.",
+                    notif_type="warning",
+                    action_route="/hunt-logs",
+                ),
+            )
             return
 
         hooks.set_phase("AI_MATCHING")
@@ -135,10 +193,37 @@ async def execute_bootstrap_stages(hooks: BootstrapHooks, results_wanted: int) -
         _emit_bootstrap_completion_log(hooks)
     except PIPELINE_PRECONDITION_ERRORS as exc:
         hooks.emit("ERROR", "ORCHESTRATOR", f"Bootstrap stopped: {exc}")
+        _send_notification(
+            hooks,
+            NotificationInput(
+                title="Bootstrap Setup Incomplete",
+                message=str(exc),
+                notif_type="error",
+                action_route="/profile",
+            ),
+        )
     except asyncio.CancelledError:
         hooks.emit("WARNING", "ORCHESTRATOR", "Bootstrap pipeline cancelled.")
+        _send_notification(
+            hooks,
+            NotificationInput(
+                title="Bootstrap Crawl Stopped",
+                message="Bootstrap crawl was cancelled.",
+                notif_type="warning",
+                action_route="/hunt-logs",
+            ),
+        )
     except Exception as exc:
         err = format_diagnostic_error(exc)
         hooks.emit("ERROR", "ORCHESTRATOR", f"Bootstrap pipeline failed: {err}")
+        _send_notification(
+            hooks,
+            NotificationInput(
+                title="Bootstrap Crawl Failed",
+                message=err,
+                notif_type="error",
+                action_route="/hunt-logs",
+            ),
+        )
     finally:
         hooks.finish()

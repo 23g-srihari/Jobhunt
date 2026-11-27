@@ -10,14 +10,18 @@ import {
   Menu,
   MenuItem,
   Divider,
+  Badge,
 } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import NotificationsIcon from '@mui/icons-material/Notifications';
 import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { useUserProfile } from '@/context/UserProfileContext';
+import { useNotifications } from '@/context/NotificationContext';
+import { NotificationCenterPopover } from './NotificationCenterPopover';
 
 export const TOPBAR_HEIGHT = 56;
 
@@ -37,7 +41,17 @@ export default function TopBar({
   const navigate = useNavigate();
   const { lock } = useAuth();
   const { fullName, initials, avatarUrl } = useUserProfile();
+  const {
+    notifications,
+    unreadCount,
+    markAsRead,
+    markAllRead,
+    deleteNotification,
+    clearAllNotifications,
+  } = useNotifications();
+
   const [profileAnchorEl, setProfileAnchorEl] = useState<null | HTMLElement>(null);
+  const [notifAnchorEl, setNotifAnchorEl] = useState<null | HTMLElement>(null);
 
   const displayName = fullName.trim() || 'Candidate';
 
@@ -144,6 +158,39 @@ export default function TopBar({
             </IconButton>
           )}
 
+          {/* Notifications Center Bell */}
+          <IconButton
+            size="small"
+            aria-label="notifications"
+            onClick={(e) => setNotifAnchorEl(e.currentTarget)}
+            sx={{
+              color: notifAnchorEl ? '#FF4D00' : 'rgba(255, 255, 255, 0.7)',
+              backgroundColor: notifAnchorEl ? 'rgba(255, 77, 0, 0.1)' : 'transparent',
+              transition: 'all 0.2s',
+              '&:hover': {
+                color: '#FF4D00',
+                backgroundColor: 'rgba(255, 77, 0, 0.08)',
+              },
+            }}
+          >
+            <Badge
+              badgeContent={unreadCount}
+              color="error"
+              sx={{
+                '& .MuiBadge-badge': {
+                  backgroundColor: '#FF4D00',
+                  color: '#000',
+                  fontWeight: 900,
+                  fontSize: '0.6rem',
+                  height: 16,
+                  minWidth: 16,
+                },
+              }}
+            >
+              <NotificationsIcon sx={{ fontSize: 19 }} />
+            </Badge>
+          </IconButton>
+
           <Divider orientation="vertical" flexItem sx={{ height: 20, my: 'auto', borderColor: 'rgba(255, 255, 255, 0.08)' }} />
 
           {/* User Profile Circular Avatar Button */}
@@ -176,6 +223,24 @@ export default function TopBar({
             </Avatar>
           </IconButton>
         </Box>
+
+        {/* Notifications Popover Dropdown */}
+        <NotificationCenterPopover
+          anchorEl={notifAnchorEl}
+          onClose={() => setNotifAnchorEl(null)}
+          notifications={notifications}
+          unreadCount={unreadCount}
+          onMarkAsRead={markAsRead}
+          onMarkAllRead={markAllRead}
+          onDelete={deleteNotification}
+          onClearAll={clearAllNotifications}
+          onItemAction={(item) => {
+            if (item.actionRoute) {
+              setNotifAnchorEl(null);
+              navigate(item.actionRoute);
+            }
+          }}
+        />
 
         {/* Profile Menu */}
         <Menu

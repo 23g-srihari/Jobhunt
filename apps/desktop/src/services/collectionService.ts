@@ -13,6 +13,15 @@ export interface SourcesQuarantineStatusResponse {
   jobspy_version: string;
 }
 
+export interface JobSpyUpdateCheckResponse {
+  installed_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  checked: boolean;
+  notified: boolean;
+  message: string;
+}
+
 export type PatchUpgradeStatus =
   | 'NO_PATCH_AVAILABLE'
   | 'PATCH_VERIFIED'
@@ -138,6 +147,12 @@ export interface SchedulerControlResponse {
 export const collectionService = {
   async getSourcesStatus(): Promise<SourcesQuarantineStatusResponse> {
     return apiRequest<SourcesQuarantineStatusResponse>('/collect/sources/status');
+  },
+
+  async checkSourcesUpdate(): Promise<JobSpyUpdateCheckResponse> {
+    return apiRequest<JobSpyUpdateCheckResponse>('/collect/sources/check-update', {
+      method: 'POST',
+    });
   },
 
   async upgradeAndVerifySources(payload: PatchUpgradeRequest = {}): Promise<PatchUpgradeResponse> {

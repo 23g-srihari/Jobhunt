@@ -10,6 +10,7 @@ from ..contracts import SearchProfile
 from ..observability import LogEvent
 from ..runners import EnrichmentRunReport, JobDescriptionEnricher
 from ..scheduler import BoundedCollectionScheduler
+from ..storage import NotificationInput
 from .bootstrap import (
     PIPELINE_PRECONDITION_ERRORS,
     BootstrapHooks,
@@ -22,6 +23,13 @@ from .models import (
     OrchestratorBusyError,
     OrchestratorComponents,
     SchedulerControlResponse,
+)
+from .notifier import (
+    announce_bootstrap_started,
+    announce_scheduler_started,
+    announce_stop_requested,
+    push_notification,
+    request_matching_stop,
 )
 from .sweep import (
     SlotLoopHooks,
@@ -114,6 +122,9 @@ class MasterCollectionOrchestrator:
     def _now(self) -> datetime:
         return ensure_aware(self._clock())
 
+    def _notify(self, entry: NotificationInput) -> None:
+        push_notification(self._repo, self._broadcaster, entry)
+
     def _require_valid_preconditions(self) -> tuple[SearchProfile, ...]:
         return validate_pipeline_preconditions(
             self._resume_manager, self._profile_service
@@ -138,12 +149,10 @@ class MasterCollectionOrchestrator:
             raise
 
     def _set_stage(self, mode: str, phase: str) -> None:
-        self._active_mode = mode
-        self._active_phase = phase
+        self._active_mode, self._active_phase = mode, phase
 
     def _reset_pipeline_state(self) -> None:
-        self._active_phase = "IDLE"
-        self._active_mode = "NONE"
+        self._active_phase, self._active_mode = "IDLE", "NONE"
 
     async def run_enrichment(
         self, *, limit: int | None = None, enforce_preconditions: bool = False
@@ -170,6 +179,7 @@ class MasterCollectionOrchestrator:
             self._matching_engine,
             is_stopped=self._stop_event.is_set,
             emit=self._emit,
+            notify=self._notify,
         )
 
     async def run_collection(
@@ -207,11 +217,10 @@ class MasterCollectionOrchestrator:
                     should_halt=self._should_halt_pipeline,
                     abort_if_invalid=self._abort_if_invalid_mid_sweep,
                     is_halted=self._stop_event.is_set,
+                    broadcaster=self._broadcaster,
                 )
                 return await run_guarded_sweep(
-                    deps,
-                    ignore_blackout=ignore_blackout,
-                    results_wanted=results_wanted,
+                    deps, ignore_blackout=ignore_blackout, results_wanted=results_wanted
                 )
             finally:
                 self._is_running = False
@@ -255,11 +264,7 @@ class MasterCollectionOrchestrator:
         self._require_valid_preconditions()
         self._stop_event.clear()
         self._set_stage("BOOTSTRAP", "CRAWLING")
-        self._emit(
-            "INFO",
-            "ORCHESTRATOR",
-            "Bootstrap crawl started: 15-day history crawl -> enrich -> AI match.",
-        )
+        announce_bootstrap_started(self._emit, self._notify)
         hooks = BootstrapHooks(
             should_halt=self._should_halt_pipeline,
             set_phase=lambda phase: self._set_stage("BOOTSTRAP", phase),
@@ -271,6 +276,7 @@ class MasterCollectionOrchestrator:
             run_enrich=lambda: self.run_enrichment(enforce_preconditions=True),
             run_match=lambda: self.run_matching(enforce_preconditions=True),
             finish=self._reset_pipeline_state,
+            notify=self._notify,
         )
         self._bootstrap_task = asyncio.create_task(
             execute_bootstrap_stages(hooks, results_wanted)
@@ -291,6 +297,7 @@ class MasterCollectionOrchestrator:
             run_enrich=lambda: self.run_enrichment(enforce_preconditions=True),
             run_match=lambda: self.run_matching(enforce_preconditions=True),
             run_slot=self._run_slot_pipeline,
+            notify=self._notify,
         )
 
     async def start_scheduler(self) -> SchedulerControlResponse:
@@ -308,38 +315,31 @@ class MasterCollectionOrchestrator:
         hooks = self._build_slot_hooks()
         self._scheduler_task = asyncio.create_task(execute_scheduler_loop(hooks))
         status = self.get_scheduler_status()
-        self._emit(
-            "INFO",
-            "SCHEDULER",
-            f"Background daily crawl scheduler started ({status.message})",
-        )
+        announce_scheduler_started(self._emit, self._notify, status.message)
         return status
 
     async def stop_scheduler(self) -> SchedulerControlResponse:
         """Stop scheduler loop and request graceful stop of active pipeline work."""
         was_scheduler = self.is_scheduler_active
-        was_bootstrap = self.is_bootstrap_running or self._active_mode == "BOOTSTRAP"
-        was_running = self.is_running
+        was_active = (
+            self.is_bootstrap_running
+            or self._active_mode == "BOOTSTRAP"
+            or self.is_running
+        )
         self._stop_event.set()
-        stop_matching = getattr(self._matching_engine, "request_stop", None)
-        if callable(stop_matching) and getattr(
-            self._matching_engine, "is_running", False
-        ):
-            stop_matching()
+        request_matching_stop(self._matching_engine)
         if self._scheduler_task is not None and not self._scheduler_task.done():
             self._scheduler_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._scheduler_task
             self._scheduler_task = None
         self._scheduler.mark_failed()
-        if was_scheduler:
-            self._emit("INFO", "SCHEDULER", "Background daily crawl scheduler stopped.")
-        elif was_bootstrap or was_running:
-            self._emit(
-                "INFO",
-                "ORCHESTRATOR",
-                "Stop requested; halting active bootstrap pipeline cleanly.",
-            )
+        announce_stop_requested(
+            self._emit,
+            self._notify,
+            was_scheduler=was_scheduler,
+            was_active=was_active,
+        )
         return self.get_scheduler_status()
 
     async def _run_slot_pipeline(self, slot_id: str) -> None:

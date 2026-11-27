@@ -121,7 +121,6 @@ export default function DashboardPage() {
 
   const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevWasRunningRef = useRef(false);
-  const prevActiveModeRef = useRef<string>('NONE');
 
   const prependActivity = useCallback((activity: Activity) => {
     setActivities((prev) => {
@@ -225,9 +224,10 @@ export default function DashboardPage() {
       try {
         const parsed = JSON.parse(event.data) as LogEventItem;
         if (!parsed || !parsed.message) return;
-        prependActivity(mapLogToActivity(parsed));
-
         const src = (parsed.source || '').toUpperCase();
+        if (src === 'NOTIFICATION') return;
+
+        prependActivity(mapLogToActivity(parsed));
         const msg = parsed.message.toLowerCase();
 
         if (
@@ -240,7 +240,6 @@ export default function DashboardPage() {
           setIsHunting(false);
           setIsStopping(false);
           setSchedulerHint(parsed.message);
-          setToast({ open: true, message: parsed.message, severity: 'error' });
         }
 
         const shouldRefreshPipeline =
@@ -283,25 +282,12 @@ export default function DashboardPage() {
   // Detect transition from running -> idle so stats/Kanban/Banner update automatically
   useEffect(() => {
     const wasRunning = prevWasRunningRef.current;
-    const wasMode = prevActiveModeRef.current;
     if (wasRunning && !isPipelineRunning) {
       setIsStopping(false);
       void loadDashboardData(false);
-      if (wasMode === 'BOOTSTRAP' && readiness?.is_bootstrap_complete) {
-        setToast({
-          open: true,
-          message: 'Bootstrap crawl complete! Click Start Incremental Crawl when ready.',
-          severity: 'success',
-        });
-      }
     }
     prevWasRunningRef.current = isPipelineRunning;
-    if (isPipelineRunning) {
-      prevActiveModeRef.current = activeMode;
-    } else if (!isPipelineRunning) {
-      prevActiveModeRef.current = 'NONE';
-    }
-  }, [isPipelineRunning, activeMode, readiness?.is_bootstrap_complete, loadDashboardData]);
+  }, [isPipelineRunning, loadDashboardData]);
 
   // Live poll while pipeline is running/stopping (2.5s) or scheduler waiting (10s)
   useEffect(() => {
@@ -355,11 +341,6 @@ export default function DashboardPage() {
           : prev
       );
       setSchedulerHint(res.message || null);
-      setToast({
-        open: true,
-        message: '15-day Bootstrap Crawl started (Crawl -> Enrich -> AI Match).',
-        severity: 'info',
-      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to start bootstrap crawl';
       appendLocalActivity(`[BOOTSTRAP] ${msg}`, '#EF4444');
@@ -431,11 +412,6 @@ export default function DashboardPage() {
       setIsHunting(res.active);
       setSchedulerHint(res.message || null);
       setReadiness((prev) => (prev ? { ...prev, scheduler_active: res.active } : prev));
-      setToast({
-        open: true,
-        message: res.message || 'Incremental daily crawl scheduler started.',
-        severity: 'success',
-      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to start incremental scheduler';
       appendLocalActivity(`[SCHEDULER] ${msg}`, '#EF4444');

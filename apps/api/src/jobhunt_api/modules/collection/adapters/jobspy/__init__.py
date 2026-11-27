@@ -7,11 +7,14 @@ from .patch_manager import (
     PatchUpgradeStatus,
     SourceQuarantineStatus,
 )
+from .pypi_check import JobSpyUpdateCheck, check_jobspy_update
 
 __all__ = [
     "JobSpyDescriptionFetcher",
     "JobSpyPatchManager",
+    "JobSpyUpdateCheck",
     "PatchUpgradeResult",
     "PatchUpgradeStatus",
     "SourceQuarantineStatus",
+    "check_jobspy_update",
 ]

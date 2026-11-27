@@ -5,6 +5,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .database import get_connection
+from .notifications import (
+    NOTIFICATION_RETENTION_DAYS,
+    purge_expired_notifications_in_conn,
+)
 
 
 def _measure_sqlite_footprint(db_file: Path) -> int:
@@ -29,8 +33,8 @@ def _run_vacuum(db_file: Path) -> None:
         compact_conn.close()
 
 
-def _delete_expired_rows(db_file: Path, retention_days: int) -> tuple[int, int]:
-    """Delete jobs and logs older than retention_days using SQLite julianday."""
+def _delete_expired_rows(db_file: Path, retention_days: int) -> tuple[int, int, int]:
+    """Delete jobs/logs older than retention_days and notifications >7 days."""
     modifier = f"-{retention_days} days"
     with get_connection(db_file) as conn:
         purged_jobs = conn.execute(
@@ -42,8 +46,11 @@ def _delete_expired_rows(db_file: Path, retention_days: int) -> tuple[int, int]:
             "DELETE FROM logs WHERE julianday(timestamp) < julianday('now', ?)",
             (modifier,),
         ).rowcount
+        purged_notifs = purge_expired_notifications_in_conn(
+            conn, days=NOTIFICATION_RETENTION_DAYS
+        )
         conn.commit()
-    return int(purged_jobs), int(purged_logs)
+    return int(purged_jobs), int(purged_logs), purged_notifs
 
 
 def fetch_storage_stats(
@@ -69,15 +76,18 @@ def fetch_storage_stats(
 def compact_and_purge_storage(
     db_path: Path | str, *, retention_days: int = 20
 ) -> dict[str, int]:
-    """Delete rows older than retention_days and run SQLite VACUUM."""
+    """Delete expired rows and run SQLite VACUUM."""
     db_file = Path(db_path)
     size_before = _measure_sqlite_footprint(db_file)
-    purged_jobs, purged_logs = _delete_expired_rows(db_file, retention_days)
+    purged_jobs, purged_logs, purged_notifs = _delete_expired_rows(
+        db_file, retention_days
+    )
     _run_vacuum(db_file)
     size_after = _measure_sqlite_footprint(db_file)
     return {
         "purged_jobs": purged_jobs,
         "purged_logs": purged_logs,
+        "purged_notifications": purged_notifs,
         "db_size_bytes_before": size_before,
         "db_size_bytes_after": size_after,
         "retention_days": retention_days,
@@ -87,10 +97,12 @@ def compact_and_purge_storage(
 def run_startup_maintenance(
     db_path: Path | str, *, retention_days: int = 20
 ) -> tuple[int, int]:
-    """Automatically delete >retention_days rows on boot and shrink if pruned."""
+    """Delete expired jobs, logs, and notifications on boot and vacuum if pruned."""
     db_file = Path(db_path)
-    purged_jobs, purged_logs = _delete_expired_rows(db_file, retention_days)
-    if purged_jobs > 0 or purged_logs > 0:
+    purged_jobs, purged_logs, purged_notifs = _delete_expired_rows(
+        db_file, retention_days
+    )
+    if purged_jobs > 0 or purged_logs > 0 or purged_notifs > 0:
         _run_vacuum(db_file)
         with get_connection(db_file) as conn:
             conn.execute(
@@ -100,8 +112,9 @@ def run_startup_maintenance(
                     datetime.now(UTC).isoformat(),
                     "INFO",
                     "STORAGE",
-                    f"Startup auto-cleanup purged {purged_jobs} jobs and "
-                    f"{purged_logs} logs older than {retention_days} days.",
+                    f"Startup auto-cleanup purged {purged_jobs} jobs, "
+                    f"{purged_logs} logs (>{retention_days}d), and "
+                    f"{purged_notifs} notifications (>{NOTIFICATION_RETENTION_DAYS}d).",
                 ),
             )
             conn.commit()

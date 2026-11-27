@@ -102,6 +102,17 @@ class SourcesQuarantineStatusResponse(BaseModel):
     jobspy_version: str
 
 
+class JobSpyUpdateCheckResponse(BaseModel):
+    """Result of checking PyPI for a newer python-jobspy release."""
+
+    installed_version: str
+    latest_version: str | None = None
+    update_available: bool
+    checked: bool
+    notified: bool
+    message: str
+
+
 class PatchUpgradeRequest(BaseModel):
     """Optional source and force flag for library upgrade and verification."""
 

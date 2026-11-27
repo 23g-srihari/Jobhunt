@@ -18,12 +18,31 @@ from .approved_jobs import (
     upsert_approved_record,
 )
 from .database import get_connection, init_database
+from .notifications import (
+    NOTIFICATION_RETENTION_DAYS,
+    NotificationInput,
+    NotificationRecord,
+    clear_all_notifications,
+    fetch_notifications,
+    insert_notification,
+    purge_expired_notifications_in_conn,
+    remove_notification,
+    set_all_notifications_read,
+    set_notification_read,
+)
 
-__all__ = ["ApprovedJobFilter", "ApprovedJobRecord", "JobHuntRepository"]
+__all__ = [
+    "NOTIFICATION_RETENTION_DAYS",
+    "ApprovedJobFilter",
+    "ApprovedJobRecord",
+    "JobHuntRepository",
+    "NotificationInput",
+    "NotificationRecord",
+]
 
 
 class JobHuntRepository:
-    """SQLite data access object for raw jobs, logs, and AI approved jobs."""
+    """SQLite data access object for jobs, logs, notifications, and AI approvals."""
 
     def __init__(self, db_path: Path | str) -> None:
         self._db_path = Path(db_path)
@@ -135,7 +154,7 @@ class JobHuntRepository:
             return [dict(row) for row in cursor.fetchall()]
 
     def purge_records_older_than(self, days: int = 20) -> tuple[int, int]:
-        """Delete records older than retention threshold (cascades to approved)."""
+        """Delete jobs/logs older than days and notifications older than 7 days."""
         job_query = (
             "DELETE FROM raw_job_hunt "
             "WHERE julianday(collected_at) < julianday('now', ?)"
@@ -148,9 +167,40 @@ class JobHuntRepository:
             purged_jobs = job_cursor.rowcount
             log_cursor = conn.execute(log_query, (modifier,))
             purged_logs = log_cursor.rowcount
+            purge_expired_notifications_in_conn(conn, days=NOTIFICATION_RETENTION_DAYS)
             conn.commit()
 
         return purged_jobs, purged_logs
+
+    def add_notification(self, entry: NotificationInput) -> NotificationRecord | None:
+        """Persist a notification, returning None when skipped by dedupe_key."""
+        return insert_notification(self._db_path, entry)
+
+    def list_notifications(
+        self, limit: int = 50
+    ) -> tuple[list[NotificationRecord], int]:
+        """Auto-purge expired notifications and return items plus unread count."""
+        return fetch_notifications(
+            self._db_path,
+            limit=limit,
+            retention_days=NOTIFICATION_RETENTION_DAYS,
+        )
+
+    def mark_notification_read(self, notification_id: str) -> bool:
+        """Mark one notification as read."""
+        return set_notification_read(self._db_path, notification_id)
+
+    def mark_all_notifications_read(self) -> int:
+        """Mark all unread notifications as read."""
+        return set_all_notifications_read(self._db_path)
+
+    def delete_notification(self, notification_id: str) -> bool:
+        """Delete one notification by ID."""
+        return remove_notification(self._db_path, notification_id)
+
+    def clear_notifications(self) -> int:
+        """Delete all notifications."""
+        return clear_all_notifications(self._db_path)
 
     def get_pending_description_jobs(
         self,

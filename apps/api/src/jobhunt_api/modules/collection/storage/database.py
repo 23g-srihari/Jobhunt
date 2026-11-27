@@ -38,6 +38,17 @@ CREATE TABLE IF NOT EXISTS logs (
     message TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    dedupe_key TEXT,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    type TEXT NOT NULL,
+    action_route TEXT,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS search_profiles (
     profile_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -122,6 +133,10 @@ CREATE INDEX IF NOT EXISTS idx_jobs_ai_status
     ON raw_job_hunt(ai_status);
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp
     ON logs(timestamp);
+CREATE INDEX IF NOT EXISTS idx_notifications_created_at
+    ON notifications(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_dedupe
+    ON notifications(dedupe_key) WHERE dedupe_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_approved_match_score
     ON ai_approved_jobs(match_score DESC);
 CREATE INDEX IF NOT EXISTS idx_approved_created_at

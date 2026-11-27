@@ -61,6 +61,9 @@ from .routes import (
     matching as _matching_module,
 )
 from .routes import (
+    notifications as _notifications_module,
+)
+from .routes import (
     orchestrator as _orchestrator_module,
 )
 from .routes import (
@@ -115,6 +118,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(_orchestrator_module.router)
     app.include_router(_resumes_module.router)
     app.include_router(_collection_module.router)
+    app.include_router(_notifications_module.router)
     app.include_router(_hunt_logs_module.router)
     app.include_router(_logs_module.router)
     app.include_router(_matching_module.router)
