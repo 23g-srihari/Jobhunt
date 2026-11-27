@@ -14,7 +14,7 @@ from ..observability import LogEventBroadcaster
 from ..planning import CollectionStateStore
 from ..profiles.service import SearchProfileService
 from ..runners import JobDescriptionEnricher
-from ..scheduler import BoundedCollectionScheduler
+from ..scheduler import BoundedCollectionScheduler, SchedulerStateStore
 from ..storage import JobHuntRepository
 
 
@@ -59,6 +59,7 @@ class OrchestratorComponents:
     collectors: Sequence[JobSource]
     broadcaster: LogEventBroadcaster
     scheduler: BoundedCollectionScheduler | None = None
+    scheduler_state_store: SchedulerStateStore | None = None
     enricher: JobDescriptionEnricher | None = None
     matching_engine: object | None = None
     resume_manager: object | None = None

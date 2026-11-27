@@ -31,7 +31,10 @@ from jobhunt_api.modules.collection.runners import (
     EnricherPacing,
     JobDescriptionEnricher,
 )
-from jobhunt_api.modules.collection.scheduler import BoundedCollectionScheduler
+from jobhunt_api.modules.collection.scheduler import (
+    BoundedCollectionScheduler,
+    SqliteSchedulerStateStore,
+)
 from jobhunt_api.modules.collection.storage import JobHuntRepository, init_database
 from jobhunt_api.modules.resumes import ResumeStorageManager
 
@@ -571,3 +574,47 @@ def test_post_enrich_run_endpoint_enriches_pending_jobs(tmp_path: Path) -> None:
 
     jobs = repo.get_jobs(limit=10)
     assert jobs[0]["description"] == "Enriched via endpoint."
+
+
+def test_orchestrator_slot_pipeline_persists_only_on_completion(tmp_path: Path) -> None:
+    """Successful slot runs persist to SQLite; failed slot runs do not."""
+    db_file = tmp_path / "jobhunt.db"
+    init_database(db_file)
+    repo = JobHuntRepository(db_file)
+    resume_mgr = ResumeStorageManager(db_path=db_file, storage_dir=tmp_path / "resumes")
+    resume_mgr.save_resume(1, "Resume", "# Experience 8 years")
+    profile_service = SearchProfileService(db_path=db_file)
+    clock_dt = datetime(2026, 11, 15, 12, 5, tzinfo=UTC)
+    store = SqliteSchedulerStateStore(db_file)
+
+    orchestrator = MasterCollectionOrchestrator(
+        OrchestratorComponents(
+            repository=repo,
+            state_store=InMemoryCollectionStateStore(),
+            profile_service=profile_service,
+            collectors=(FakeCollector(),),
+            broadcaster=LogEventBroadcaster(),
+            scheduler_state_store=store,
+            clock=lambda: clock_dt,
+            resume_manager=resume_mgr,
+        )
+    )
+
+    # First run fails due to missing target profile -> slot must NOT be marked complete
+    asyncio.run(orchestrator._run_slot_pipeline("2026-11-15:12:00"))
+    assert store.load_state().last_completed_slot_id is None
+    assert orchestrator._scheduler.state.is_running is False
+
+    # Add profile -> run succeeds -> slot IS persisted cleanly
+    profile_service.create_profile(
+        SearchProfile(
+            name="Backend Python",
+            keywords_list=(SearchKeywords(keywords="Python"),),
+            location="Bengaluru",
+        )
+    )
+    asyncio.run(orchestrator._run_slot_pipeline("2026-11-15:12:00"))
+    loaded = store.load_state()
+    assert loaded.last_completed_slot_id == "2026-11-15:12:00"
+    assert loaded.last_run_at == clock_dt
+    assert loaded.is_running is False

@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
-from ..config import settings
+from ..config import resolve_data_dir, resolve_db_path, settings
 from ..modules.auth import AuthService
 from ..modules.candidate import CandidateProfileService
 from ..modules.collection.adapters.jobspy.indeed.collector import IndeedJobCollector
@@ -33,6 +33,7 @@ from ..modules.collection.profiles.service import (
     MAX_SEARCH_PROFILES,
     SearchProfileService,
 )
+from ..modules.collection.scheduler import SqliteSchedulerStateStore
 from ..modules.collection.storage import JobHuntRepository
 from ..modules.collection.storage.maintenance import run_startup_maintenance
 from ..modules.matching import (
@@ -83,6 +84,22 @@ def _normalize_log_level(level: str) -> str:
     if upper == "WARN":
         return "WARNING"
     return upper if upper in ("INFO", "WARNING", "ERROR", "DEBUG") else "INFO"
+
+
+def _resolve_storage_paths(
+    repository: JobHuntRepository | None,
+) -> tuple[Path, Path, Path]:
+    """Resolve db_path, resumes_dir, and settings_path for runtime or tests."""
+    default_dir = resolve_data_dir()
+    if repository is None:
+        return (
+            resolve_db_path(default_dir),
+            default_dir / "resumes",
+            default_dir / "matching_settings.json",
+        )
+    repo_db = Path(getattr(repository, "_db_path", resolve_db_path(default_dir)))
+    base_dir = default_dir if str(repo_db) == ":memory:" else repo_db.parent
+    return repo_db, base_dir / "resumes", base_dir / "matching_settings.json"
 
 
 def _build_default_collectors() -> tuple[JobSource, ...]:
@@ -195,19 +212,18 @@ def create_app(
         allow_headers=["*"],
     )
 
-    repo = repository or JobHuntRepository(Path("data/jobhunt.db"))
+    db_path, resumes_dir, settings_path = _resolve_storage_paths(repository)
+    repo = repository or JobHuntRepository(db_path)
     if repository is None:
         run_startup_maintenance(repo.db_path, retention_days=20)
-    db_path = Path(getattr(repo, "_db_path", Path("data/jobhunt.db")))
     profile_service = service or SearchProfileService(
         db_path=db_path, max_profiles=MAX_SEARCH_PROFILES
     )
     state_store = collection_state_store or SqliteCollectionStateStore(db_path=db_path)
+    scheduler_state_store = SqliteSchedulerStateStore(db_path=db_path)
     broadcaster = log_broadcaster or LogEventBroadcaster()
-    cand_service = candidate_service or CandidateProfileService(
-        db_path=Path("data/jobhunt.db")
-    )
-    auth_svc = auth_service or AuthService(db_path=Path("data/jobhunt.db"))
+    cand_service = candidate_service or CandidateProfileService(db_path=db_path)
+    auth_svc = auth_service or AuthService(db_path=db_path)
 
     def _resume_log(level: str, message: str) -> None:
         lvl = _normalize_log_level(level)
@@ -217,15 +233,15 @@ def create_app(
         repo.save_log(level=lvl, source="RESUME_MANAGER", message=message)
 
     resumes_mgr = resume_manager or ResumeStorageManager(
-        db_path=Path("data/jobhunt.db"),
-        storage_dir=Path("data/resumes"),
+        db_path=db_path,
+        storage_dir=resumes_dir,
         log_emitter=_resume_log,
     )
     active_collectors = (
         tuple(collectors) if collectors is not None else _build_default_collectors()
     )
     settings_mgr = matching_settings_manager or MatchingSettingsManager(
-        settings_path=Path("data/matching_settings.json")
+        settings_path=settings_path
     )
 
     def _matching_log(level: str, message: str) -> None:
@@ -247,6 +263,7 @@ def create_app(
             profile_service=profile_service,
             collectors=active_collectors,
             broadcaster=broadcaster,
+            scheduler_state_store=scheduler_state_store,
             matching_engine=matching_engine,
             resume_manager=resumes_mgr,
         )
@@ -257,6 +274,7 @@ def create_app(
         {
             "search_profile_service": profile_service,
             "collection_state_store": state_store,
+            "scheduler_state_store": scheduler_state_store,
             "log_broadcaster": broadcaster,
             "repository": repo,
             "collectors": active_collectors,

@@ -55,7 +55,9 @@ def get_default_version() -> str:
 
 
 def run_default_pip_upgrade() -> tuple[bool, str]:
-    """Execute python -m pip install --upgrade python-jobspy."""
+    """Execute python -m pip install --upgrade python-jobspy when unfrozen."""
+    if getattr(sys, "frozen", False):
+        return True, "Packaged build uses bundled python-jobspy."
     try:
         process = subprocess.run(
             [sys.executable, "-m", "pip", "install", "--upgrade", "python-jobspy"],

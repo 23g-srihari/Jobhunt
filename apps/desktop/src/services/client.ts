@@ -31,9 +31,6 @@ export async function apiRequest<T>(
   const timeoutId = setTimeout(() => controller.abort(), timeout);
 
   try {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('jobhunt_session_token') : null;
-    const authHeader: Record<string, string> = token ? { 'Authorization': `Bearer ${token}` } : {};
-
     const isFormData = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
     const defaultHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
 
@@ -44,7 +41,6 @@ export async function apiRequest<T>(
       signal: controller.signal,
       headers: {
         ...defaultHeaders,
-        ...authHeader,
         ...fetchOptions.headers,
       },
     });

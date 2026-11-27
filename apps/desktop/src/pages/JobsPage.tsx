@@ -336,7 +336,7 @@ export default function JobsPage() {
             </Typography>
             <Typography variant="body2" color="text.secondary">
               {jobs.length === 0
-                ? 'Run a collection and AI matching sweep from Settings to populate tailored opportunities.'
+                ? 'Start a collection and AI matching sweep from the Dashboard to populate tailored opportunities.'
                 : 'Try adjusting your filters'}
             </Typography>
           </Box>

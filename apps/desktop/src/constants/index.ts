@@ -30,10 +30,3 @@ export const API_CONFIG = {
   timeout: 30000,
   baseUrl: import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api',
 } as const;
-
-export const KANBAN_STAGES = [
-  { id: 'SAVED', label: 'Saved', color: '#FFFFFF' },
-  { id: 'APPLIED', label: 'Applied', color: '#00A3FF' },
-  { id: 'INTERVIEWING', label: 'Interviewing', color: '#A855F7' },
-  { id: 'OFFERED', label: 'Offered', color: '#22C55E' },
-] as const;

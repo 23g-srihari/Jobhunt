@@ -46,9 +46,6 @@ export default function Sidebar({ onClose, mobile }: SidebarProps) {
   };
 
   const handleLogout = () => {
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('jobhunt_session_token');
-    }
     lock();
   };
 

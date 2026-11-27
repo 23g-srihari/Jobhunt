@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS collection_state (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS scheduler_state (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    last_completed_slot_id TEXT,
+    last_run_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS resumes (
     slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 4),
     custom_name TEXT NOT NULL,

@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ...config import settings
-from ...modules.collection.adapters.jobspy import JobSpyPatchManager
+from ...modules.collection.adapters.jobspy import JobSpyPatchManager, PatchUpgradeStatus
 from ...modules.collection.contracts import JobSourceName
 from ...modules.collection.job_source import JobSource
 from ...modules.collection.observability import LogEvent
@@ -60,6 +60,11 @@ def _emit_collector_log(request: Request, level: str, message: str) -> None:
     if repo is not None:
         with contextlib.suppress(Exception):
             repo.save_log(level=level, source="COLLECTOR", message=message)
+
+
+def _patch_result_log_level(status: PatchUpgradeStatus) -> str:
+    healthy = (PatchUpgradeStatus.PATCH_VERIFIED, PatchUpgradeStatus.NO_PATCH_AVAILABLE)
+    return "INFO" if status in healthy else "WARNING"
 
 
 @router.post(
@@ -199,7 +204,7 @@ def upgrade_and_verify_sources(
     result = manager.upgrade_and_verify(
         source=target_source, force_probe=request_data.force_probe
     )
-    lvl = "INFO" if result.status.value in ("UPGRADED", "UP_TO_DATE") else "WARNING"
+    lvl = _patch_result_log_level(result.status)
     _emit_collector_log(
         request,
         lvl,
@@ -240,7 +245,7 @@ def upgrade_and_verify_specific_source(
 
     manager = JobSpyPatchManager(state_store=state_store, collectors=collectors)
     result = manager.upgrade_and_verify(source=source, force_probe=force_probe)
-    lvl = "INFO" if result.status.value in ("UPGRADED", "UP_TO_DATE") else "WARNING"
+    lvl = _patch_result_log_level(result.status)
     _emit_collector_log(
         request,
         lvl,

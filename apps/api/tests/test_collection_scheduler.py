@@ -1,12 +1,15 @@
 """Automated tests for bounded crawl scheduler with slot jitter and blackout rules."""
 
+import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 from jobhunt_api.modules.collection.scheduler import (
     BoundedCollectionScheduler,
     SchedulerAction,
     SchedulerState,
+    SqliteSchedulerStateStore,
     calculate_slot_jitter_seconds,
     get_slot_deadline,
     is_in_afternoon_blackout,
@@ -159,3 +162,78 @@ def test_scheduler_respects_regional_timezone_for_slots_and_blackout() -> None:
     decision_morning = scheduler.evaluate(ist_morning)
     assert decision_morning.action == SchedulerAction.RUN_NOW
     assert decision_morning.slot_id == "2026-11-15:09:00"
+
+
+def test_sqlite_scheduler_state_persists_completed_slot_across_restart(
+    tmp_path: Path,
+) -> None:
+    """Restarting inside the same slot window waits instead of re-running."""
+    db_file = tmp_path / "jobhunt.db"
+    completed_at = _utc_dt(2026, 11, 15, 12, 6)
+    first_scheduler = BoundedCollectionScheduler(
+        state_store=SqliteSchedulerStateStore(db_file),
+        clock=lambda: completed_at,
+        jitter_calculator=lambda _slot: 0,
+    )
+    assert first_scheduler.evaluate(completed_at).action == SchedulerAction.RUN_NOW
+    first_scheduler.mark_completed("2026-11-15:12:00")
+
+    restarted_at = _utc_dt(2026, 11, 15, 12, 20)
+    restarted_scheduler = BoundedCollectionScheduler(
+        state_store=SqliteSchedulerStateStore(db_file),
+        clock=lambda: restarted_at,
+        jitter_calculator=lambda _slot: 0,
+    )
+    decision = restarted_scheduler.evaluate(restarted_at)
+    assert decision.action == SchedulerAction.WAIT
+    assert decision.slot_id == "2026-11-15:15:00"
+    assert restarted_scheduler.state.last_completed_slot_id == "2026-11-15:12:00"
+    assert restarted_scheduler.state.last_run_at == completed_at
+
+
+def test_sqlite_scheduler_state_triggers_catchup_when_slot_missed_after_restart(
+    tmp_path: Path,
+) -> None:
+    """Restarting past a newer slot's deadline runs catch-up once."""
+    db_file = tmp_path / "jobhunt.db"
+    morning_store = SqliteSchedulerStateStore(db_file)
+    morning_store.save_state(
+        SchedulerState(
+            last_completed_slot_id="2026-11-15:09:00",
+            last_run_at=_utc_dt(2026, 11, 15, 9, 4),
+            is_running=True,
+        )
+    )
+
+    reopened_at = _utc_dt(2026, 11, 15, 13, 30)
+    reopened_scheduler = BoundedCollectionScheduler(
+        state_store=SqliteSchedulerStateStore(db_file),
+        clock=lambda: reopened_at,
+        jitter_calculator=lambda _slot: 0,
+    )
+    # Must clear stale in-flight flag from crash before evaluating
+    assert reopened_scheduler.state.is_running is False
+    decision = reopened_scheduler.evaluate(reopened_at)
+    assert decision.action == SchedulerAction.CATCHUP_RUN
+    assert decision.slot_id == "2026-11-15:12:00"
+
+
+def test_sqlite_scheduler_state_recovers_from_corrupt_timestamp(
+    tmp_path: Path,
+) -> None:
+    """Corrupt last_run_at in SQLite falls back cleanly without failing startup."""
+    db_file = tmp_path / "jobhunt.db"
+    store = SqliteSchedulerStateStore(db_file)
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "INSERT INTO scheduler_state "
+            "(id, last_completed_slot_id, last_run_at, updated_at) "
+            "VALUES (1, '2026-11-15:12:00', 'not-a-timestamp', "
+            "'2026-11-15T12:00:00Z');"
+        )
+        conn.commit()
+
+    loaded = store.load_state()
+    assert loaded.last_completed_slot_id == "2026-11-15:12:00"
+    assert loaded.last_run_at is None
+    assert loaded.is_running is False

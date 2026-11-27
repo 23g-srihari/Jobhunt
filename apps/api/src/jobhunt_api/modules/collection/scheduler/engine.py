@@ -15,6 +15,7 @@ from .models import (
     SchedulerState,
     ScheduleSlot,
 )
+from .state import SchedulerStateStore
 
 DEFAULT_SLOTS = (
     ScheduleSlot(hour=9, minute=0, name="Morning Sweep"),
@@ -42,11 +43,20 @@ class BoundedCollectionScheduler:
         self,
         *,
         state: SchedulerState | None = None,
+        state_store: SchedulerStateStore | None = None,
         slots: tuple[ScheduleSlot, ...] = DEFAULT_SLOTS,
         clock: Callable[[], datetime] | None = None,
         jitter_calculator: Callable[[datetime], int] | None = None,
     ) -> None:
-        self._state = state or SchedulerState()
+        self._state_store = state_store
+        if state is not None:
+            self._state = state
+        elif state_store is not None:
+            self._state = state_store.load_state().model_copy(
+                update={"is_running": False}
+            )
+        else:
+            self._state = SchedulerState()
         self._slots = slots
         self._clock = clock or (lambda: datetime.now().astimezone())
         self._jitter_calculator = jitter_calculator or calculate_slot_jitter_seconds
@@ -93,6 +103,8 @@ class BoundedCollectionScheduler:
                 "last_run_at": _ensure_aware(self._clock()),
             }
         )
+        if self._state_store is not None:
+            self._state_store.save_state(self._state)
 
     def mark_failed(self) -> None:
         """Release the in-flight lock after a run failure."""

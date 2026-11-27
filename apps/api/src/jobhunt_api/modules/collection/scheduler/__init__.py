@@ -29,6 +29,11 @@ from .models import (
     ScheduleSlot,
     SlotId,
 )
+from .state import (
+    InMemorySchedulerStateStore,
+    SchedulerStateStore,
+    SqliteSchedulerStateStore,
+)
 
 __all__ = [
     "AFTERNOON_BLACKOUT_END",
@@ -39,11 +44,14 @@ __all__ = [
     "NIGHT_BLACKOUT_END",
     "NIGHT_BLACKOUT_START",
     "BoundedCollectionScheduler",
+    "InMemorySchedulerStateStore",
     "ScheduleSlot",
     "SchedulerAction",
     "SchedulerDecision",
     "SchedulerState",
+    "SchedulerStateStore",
     "SlotId",
+    "SqliteSchedulerStateStore",
     "apply_slot_jitter",
     "build_slot_id",
     "calculate_slot_jitter_seconds",

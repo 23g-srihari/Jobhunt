@@ -7,11 +7,12 @@ import {
   useTheme,
 } from '@mui/material';
 import { authService } from '@/services/authService';
+import { ApiError } from '@/services/client';
 
 interface PinLockScreenProps {
   isConfigured: boolean;
   onUnlocked: () => void;
-  onConfigured: () => void;
+  onConfigured: () => Promise<void> | void;
 }
 
 type SetupStage = 'ENTER_INITIAL' | 'CONFIRM';
@@ -75,7 +76,7 @@ export default function PinLockScreen({
             }
 
             await authService.setupPin(enteredPin);
-            onConfigured();
+            await onConfigured();
             onUnlocked();
           }
         } else {
@@ -88,7 +89,17 @@ export default function PinLockScreen({
         }
       } catch (err: unknown) {
         console.error('PIN action error:', err);
-        triggerShake('Verification failed. Try again.');
+        if (err instanceof ApiError && err.status === 409) {
+          setSetupStage('ENTER_INITIAL');
+          setFirstPin('');
+          triggerShake('PIN is already configured. Please unlock.');
+          await onConfigured();
+        } else if (err instanceof ApiError && (err.status === 0 || err.status >= 500)) {
+          triggerShake('Backend engine unavailable. Please retry.');
+          await onConfigured();
+        } else {
+          triggerShake('Verification failed. Try again.');
+        }
       } finally {
         setIsSubmitting(false);
       }

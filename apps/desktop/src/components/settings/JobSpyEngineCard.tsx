@@ -299,7 +299,7 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
             '&:hover': { borderColor: ACCENT, backgroundColor: 'rgba(255, 77, 0, 0.06)' },
           }}
         >
-          {verifying ? 'VERIFYING...' : 'VERIFIED'}
+          {verifying ? 'VERIFYING...' : 'VERIFY'}
         </Button>
 
         <Button

@@ -54,7 +54,7 @@ class MasterCollectionOrchestrator:
         self._broadcaster = components.broadcaster
         self._clock = components.clock or (lambda: datetime.now().astimezone())
         self._scheduler = components.scheduler or BoundedCollectionScheduler(
-            clock=self._clock
+            clock=self._clock, state_store=components.scheduler_state_store
         )
         self._matching_engine = components.matching_engine
         self._resume_manager = components.resume_manager
@@ -331,6 +331,7 @@ class MasterCollectionOrchestrator:
 
     async def _run_slot_pipeline(self, slot_id: str) -> None:
         try:
+            self._scheduler.mark_started()
             await self.run_collection()
             self._scheduler.mark_completed(slot_id)
             if not self._should_halt_pipeline():
