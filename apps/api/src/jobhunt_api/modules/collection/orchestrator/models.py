@@ -89,3 +89,7 @@ class SchedulerControlResponse(CollectionContract):
     next_slot: str | None = None
     wait_seconds: float = Field(default=0.0, ge=0.0)
     message: str = Field(default="")
+    is_running: bool = False
+    active_phase: str = "IDLE"
+    active_mode: str = "NONE"
+    is_bootstrap_complete: bool = False

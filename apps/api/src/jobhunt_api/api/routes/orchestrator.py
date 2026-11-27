@@ -18,6 +18,7 @@ from ...modules.collection.orchestrator import (
     OrchestratorBusyError,
     SchedulerControlResponse,
 )
+from ...modules.collection.orchestrator.bootstrap import has_configured_ai_key
 from ...modules.collection.orchestrator.validators import (
     format_diagnostic_error,
     inspect_readiness,
@@ -37,8 +38,15 @@ class StartReadinessResponse(BaseModel):
     total_resumes: int
     active_batches: int
     missing_requirements: list[str]
+    has_ai_key: bool = False
+    total_units: int = 0
+    bootstrapped_units: int = 0
+    pending_bootstrap_units: int = 0
     is_bootstrap_complete: bool = False
     scheduler_active: bool = False
+    is_running: bool = False
+    active_phase: str = "IDLE"
+    active_mode: str = "NONE"
 
 
 def get_orchestrator(request: Request) -> MasterCollectionOrchestrator:
@@ -105,24 +113,56 @@ def _verify_pipeline_readiness(
     "/api/system/readiness",
     response_model=StartReadinessResponse,
     status_code=HTTPStatus.OK,
-    summary="Check if Start button can be enabled",
+    summary="Check setup, bootstrap progress, and running status",
 )
 def get_start_readiness(
+    request: Request,
     orchestrator: OrchestratorDep,
     resume_mgr: ResumeManagerDep,
 ) -> StartReadinessResponse:
-    """Inspect whether 1-4 resumes and 1-5 target roles are configured."""
+    """Inspect resumes, target roles, AI key, bootstrap progress, and state."""
     resumes_count, _, batches_count, missing = inspect_readiness(
         resume_mgr, orchestrator._profile_service
     )
+    summary = orchestrator.get_bootstrap_summary()
+    settings_mgr = getattr(request.app.state, "matching_settings_manager", None)
     return StartReadinessResponse(
         can_start=len(missing) == 0,
         total_resumes=resumes_count,
         active_batches=batches_count,
         missing_requirements=missing,
-        is_bootstrap_complete=orchestrator.is_bootstrap_complete,
+        has_ai_key=has_configured_ai_key(settings_mgr),
+        total_units=summary.total_units,
+        bootstrapped_units=summary.bootstrapped_units,
+        pending_bootstrap_units=summary.pending_bootstrap_units,
+        is_bootstrap_complete=summary.is_bootstrap_complete,
         scheduler_active=orchestrator.is_scheduler_active,
+        is_running=orchestrator.is_running,
+        active_phase=orchestrator.active_phase,
+        active_mode=orchestrator.active_mode,
     )
+
+
+@router.post(
+    "/api/collect/bootstrap",
+    response_model=SchedulerControlResponse,
+    status_code=HTTPStatus.ACCEPTED,
+    summary="Launch async 15-day bootstrap pipeline in background",
+)
+async def start_bootstrap_pipeline(
+    orchestrator: OrchestratorDep,
+    resume_mgr: ResumeManagerDep,
+    results_wanted: int = Query(default=20, ge=1, le=100),
+) -> SchedulerControlResponse:
+    """Validate prerequisites and run 15-day bootstrap -> enrich -> AI match."""
+    _verify_pipeline_readiness(orchestrator, resume_mgr, action_label="bootstrap")
+    try:
+        return await orchestrator.start_bootstrap_run(results_wanted=results_wanted)
+    except OrchestratorBusyError as exc:
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post(
@@ -183,7 +223,13 @@ async def start_scheduler_loop(
 ) -> SchedulerControlResponse:
     """Enable daily crawl loop respecting blackouts and jitter."""
     _verify_pipeline_readiness(orchestrator, resume_mgr, action_label="scheduler")
-    return await orchestrator.start_scheduler()
+    try:
+        return await orchestrator.start_scheduler()
+    except OrchestratorBusyError as exc:
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post(

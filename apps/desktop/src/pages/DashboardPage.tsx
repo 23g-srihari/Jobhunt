@@ -4,6 +4,7 @@ import AppLayout from '@/components/layout/AppLayout';
 import NotificationSnackbar from '@/components/common/NotificationSnackbar';
 import { JobSidePanel } from '@/components/jobs';
 import {
+  CrawlGuideBanner,
   KanbanBoard,
   KanbanColumn,
   KanbanCompanyGroup,
@@ -11,7 +12,14 @@ import {
   TelemetryBar,
 } from '@/components/dashboard';
 import { JOB_STATUSES } from '@/constants/jobs';
-import { collectionService, LogEventItem, mapDetailToJob, matchingService } from '@/services';
+import {
+  collectionService,
+  LogEventItem,
+  mapDetailToJob,
+  matchingService,
+  SchedulerControlResponse,
+  StartReadinessResponse,
+} from '@/services';
 import { Activity, Job, JobStatus } from '@/types/job';
 
 const KANBAN_STATUS_ORDER: JobStatus[] = [
@@ -88,7 +96,10 @@ export default function DashboardPage() {
   const fetchingDetailIdsRef = useRef<Set<string>>(new Set());
 
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [readiness, setReadiness] = useState<StartReadinessResponse | null>(null);
+  const [schedulerStatus, setSchedulerStatus] = useState<SchedulerControlResponse | null>(null);
   const [isHunting, setIsHunting] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const [togglingHunt, setTogglingHunt] = useState(false);
   const [schedulerHint, setSchedulerHint] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -109,6 +120,8 @@ export default function DashboardPage() {
   });
 
   const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevWasRunningRef = useRef(false);
+  const prevActiveModeRef = useRef<string>('NONE');
 
   const prependActivity = useCallback((activity: Activity) => {
     setActivities((prev) => {
@@ -134,13 +147,15 @@ export default function DashboardPage() {
   const loadDashboardData = useCallback(async (showToast = false) => {
     setRefreshing(true);
     try {
-      const [settingsRes, telemetryRes, allJobs, schedulerRes, recentLogs] = await Promise.all([
-        matchingService.getSettings().catch(() => null),
-        matchingService.getTelemetry().catch(() => null),
-        matchingService.getAllApprovedJobs(0),
-        collectionService.getSchedulerStatus().catch(() => null),
-        collectionService.getRecentLogs(MAX_TICKER_ACTIVITIES).catch(() => null),
-      ]);
+      const [settingsRes, telemetryRes, allJobs, schedulerRes, readinessRes, recentLogs] =
+        await Promise.all([
+          matchingService.getSettings().catch(() => null),
+          matchingService.getTelemetry().catch(() => null),
+          matchingService.getAllApprovedJobs(0),
+          collectionService.getSchedulerStatus().catch(() => null),
+          collectionService.getSystemReadiness().catch(() => null),
+          collectionService.getRecentLogs(MAX_TICKER_ACTIVITIES).catch(() => null),
+        ]);
 
       if (settingsRes && typeof settingsRes.match_threshold === 'number') {
         setMatchThreshold(settingsRes.match_threshold);
@@ -150,7 +165,12 @@ export default function DashboardPage() {
       } else {
         setRawJobsFound(allJobs.length);
       }
+      if (readinessRes) {
+        setReadiness(readinessRes);
+        setIsHunting(readinessRes.scheduler_active);
+      }
       if (schedulerRes) {
+        setSchedulerStatus(schedulerRes);
         setIsHunting(schedulerRes.active);
         setSchedulerHint(schedulerRes.message || null);
       }
@@ -212,16 +232,27 @@ export default function DashboardPage() {
 
         if (
           (src === 'SCHEDULER' || src === 'ORCHESTRATOR') &&
-          (msg.startsWith('scheduler stopped:') || msg.startsWith('halted mid-'))
+          (msg.startsWith('scheduler stopped:') ||
+            msg.startsWith('halted mid-') ||
+            msg.startsWith('bootstrap pipeline failed:') ||
+            msg.startsWith('bootstrap stopped:'))
         ) {
           setIsHunting(false);
+          setIsStopping(false);
           setSchedulerHint(parsed.message);
           setToast({ open: true, message: parsed.message, severity: 'error' });
         }
 
         const shouldRefreshPipeline =
-          (src === 'ORCHESTRATOR' && (msg.includes('finished') || msg.includes('saved'))) ||
-          (src === 'AI_MATCHER' && (msg.includes('approved') || msg.includes('completed') || msg.includes('finished'))) ||
+          (src === 'ORCHESTRATOR' &&
+            (msg.includes('finished') ||
+              msg.includes('saved') ||
+              msg.includes('completed') ||
+              msg.includes('halted') ||
+              msg.includes('phase'))) ||
+          (src === 'SCHEDULER' && msg.includes('finished')) ||
+          (src === 'AI_MATCHER' &&
+            (msg.includes('approved') || msg.includes('completed') || msg.includes('finished'))) ||
           (src === 'ENRICHER' && msg.includes('enriched'));
 
         if (shouldRefreshPipeline) {
@@ -230,7 +261,7 @@ export default function DashboardPage() {
           }
           sseRefreshTimerRef.current = setTimeout(() => {
             void loadDashboardData(false);
-          }, 1200);
+          }, 900);
         }
       } catch {
         // Ignore malformed or keep-alive frames
@@ -245,60 +276,180 @@ export default function DashboardPage() {
     };
   }, [loadDashboardData, prependActivity]);
 
+  const isPipelineRunning = Boolean(readiness?.is_running || schedulerStatus?.is_running);
+  const activePhase = readiness?.active_phase || schedulerStatus?.active_phase || 'IDLE';
+  const activeMode = readiness?.active_mode || schedulerStatus?.active_mode || 'NONE';
+
+  // Detect transition from running -> idle so stats/Kanban/Banner update automatically
   useEffect(() => {
-    if (!isHunting) return undefined;
+    const wasRunning = prevWasRunningRef.current;
+    const wasMode = prevActiveModeRef.current;
+    if (wasRunning && !isPipelineRunning) {
+      setIsStopping(false);
+      void loadDashboardData(false);
+      if (wasMode === 'BOOTSTRAP' && readiness?.is_bootstrap_complete) {
+        setToast({
+          open: true,
+          message: 'Bootstrap crawl complete! Click Start Incremental Crawl when ready.',
+          severity: 'success',
+        });
+      }
+    }
+    prevWasRunningRef.current = isPipelineRunning;
+    if (isPipelineRunning) {
+      prevActiveModeRef.current = activeMode;
+    } else if (!isPipelineRunning) {
+      prevActiveModeRef.current = 'NONE';
+    }
+  }, [isPipelineRunning, activeMode, readiness?.is_bootstrap_complete, loadDashboardData]);
+
+  // Live poll while pipeline is running/stopping (2.5s) or scheduler waiting (10s)
+  useEffect(() => {
+    if (!isHunting && !isPipelineRunning && !isStopping) return undefined;
+    const intervalMs = isPipelineRunning || isStopping ? 2500 : 10000;
     const pollId = setInterval(() => {
-      void collectionService
-        .getSchedulerStatus()
-        .then((status) => {
+      void Promise.all([
+        collectionService.getSchedulerStatus(),
+        collectionService.getSystemReadiness(),
+      ])
+        .then(([status, ready]) => {
+          setSchedulerStatus(status);
+          setReadiness(ready);
           setIsHunting(status.active);
           setSchedulerHint(status.message || null);
+          if (!status.is_running && !ready.is_running) {
+            setIsStopping(false);
+          }
         })
         .catch(() => {
           // Keep current state across transient polling errors
         });
-    }, 15000);
+    }, intervalMs);
     return () => clearInterval(pollId);
-  }, [isHunting]);
+  }, [isHunting, isPipelineRunning, isStopping]);
 
-  const handleToggleHunt = async () => {
+  const handleStartBootstrap = async () => {
+    if (togglingHunt || isPipelineRunning || isHunting) return;
+    setTogglingHunt(true);
+    try {
+      const ready = await collectionService.getSystemReadiness();
+      setReadiness(ready);
+      if (!ready.can_start) {
+        const reason =
+          ready.missing_requirements.join(' ') ||
+          'Upload 1-4 resumes and configure 1-5 active Target Roles in Profile first.';
+        appendLocalActivity(`[SETUP] ${reason}`, '#EF4444');
+        setToast({ open: true, message: reason, severity: 'error' });
+        return;
+      }
+      const res = await collectionService.startBootstrapCrawl();
+      setSchedulerStatus(res);
+      setReadiness((prev) =>
+        prev
+          ? {
+              ...prev,
+              is_running: res.is_running,
+              active_phase: res.active_phase,
+              active_mode: res.active_mode,
+            }
+          : prev
+      );
+      setSchedulerHint(res.message || null);
+      setToast({
+        open: true,
+        message: '15-day Bootstrap Crawl started (Crawl -> Enrich -> AI Match).',
+        severity: 'info',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start bootstrap crawl';
+      appendLocalActivity(`[BOOTSTRAP] ${msg}`, '#EF4444');
+      setToast({ open: true, message: msg, severity: 'error' });
+    } finally {
+      setTogglingHunt(false);
+    }
+  };
+
+  const handleStopPipeline = async () => {
+    if (togglingHunt) return;
+    setTogglingHunt(true);
+    setIsStopping(true);
+    try {
+      const [res, ready] = await Promise.all([
+        collectionService.stopScheduler(),
+        collectionService.getSystemReadiness().catch(() => null),
+      ]);
+      setSchedulerStatus(res);
+      setIsHunting(res.active);
+      setSchedulerHint(res.message || null);
+      if (ready) {
+        setReadiness(ready);
+      }
+      if (!res.is_running) {
+        setIsStopping(false);
+      }
+      setToast({
+        open: true,
+        message: res.is_running
+          ? 'Stop requested — halting cleanly after current step.'
+          : 'Crawl pipeline stopped cleanly.',
+        severity: 'info',
+      });
+    } catch (err) {
+      setIsStopping(false);
+      const msg = err instanceof Error ? err.message : 'Failed to stop pipeline';
+      appendLocalActivity(`[STOP] ${msg}`, '#EF4444');
+      setToast({ open: true, message: msg, severity: 'error' });
+    } finally {
+      setTogglingHunt(false);
+    }
+  };
+
+  const handleStartIncremental = async () => {
     if (togglingHunt) return;
     setTogglingHunt(true);
     try {
-      if (isHunting) {
-        const res = await collectionService.stopScheduler();
-        setIsHunting(res.active);
-        setSchedulerHint(res.message || null);
+      const ready = await collectionService.getSystemReadiness();
+      setReadiness(ready);
+      if (!ready.can_start) {
+        const reason =
+          ready.missing_requirements.join(' ') ||
+          'Configure 1-4 resumes and 1-5 active Target Roles in Profile first.';
+        appendLocalActivity(`[READINESS] ${reason}`, '#EF4444');
+        setToast({ open: true, message: reason, severity: 'error' });
+        return;
+      }
+      if (!ready.is_bootstrap_complete) {
         setToast({
           open: true,
-          message: 'Agent hunt aborted cleanly.',
+          message: 'Please run the 15-day Bootstrap Crawl first before starting daily Incremental Crawl.',
           severity: 'info',
         });
-      } else {
-        const readiness = await collectionService.getSystemReadiness();
-        if (!readiness.can_start) {
-          const reason =
-            readiness.missing_requirements.join(' ') ||
-            'Configure 1-4 resumes and 1-5 active Target Roles in Profile first.';
-          appendLocalActivity(`[READINESS] ${reason}`, '#EF4444');
-          setToast({ open: true, message: reason, severity: 'error' });
-          return;
-        }
-        const res = await collectionService.startScheduler();
-        setIsHunting(res.active);
-        setSchedulerHint(res.message || null);
-        setToast({
-          open: true,
-          message: res.message || 'Autonomous Agent engaged.',
-          severity: 'success',
-        });
+        return;
       }
+      const res = await collectionService.startScheduler();
+      setSchedulerStatus(res);
+      setIsHunting(res.active);
+      setSchedulerHint(res.message || null);
+      setReadiness((prev) => (prev ? { ...prev, scheduler_active: res.active } : prev));
+      setToast({
+        open: true,
+        message: res.message || 'Incremental daily crawl scheduler started.',
+        severity: 'success',
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to toggle scheduler';
+      const msg = err instanceof Error ? err.message : 'Failed to start incremental scheduler';
       appendLocalActivity(`[SCHEDULER] ${msg}`, '#EF4444');
       setToast({ open: true, message: msg, severity: 'error' });
     } finally {
       setTogglingHunt(false);
+    }
+  };
+
+  const handleToggleHunt = async () => {
+    if (isHunting || isPipelineRunning) {
+      await handleStopPipeline();
+    } else {
+      await handleStartIncremental();
     }
   };
 
@@ -465,13 +616,36 @@ export default function DashboardPage() {
         {/* TOP TELEMETRY BAR */}
         <TelemetryBar
           isHunting={isHunting}
+          isRunning={isPipelineRunning}
+          isStopping={isStopping}
           isToggling={togglingHunt}
+          canStart={readiness?.can_start ?? true}
+          isBootstrapComplete={readiness?.is_bootstrap_complete ?? false}
+          activePhase={activePhase}
+          activeMode={activeMode}
+          schedulerStatus={schedulerStatus}
           onToggleHunt={handleToggleHunt}
+          onStartBootstrap={handleStartBootstrap}
           activities={activities}
           statusHint={schedulerHint}
           emailSyncInfo={{ enabled: true, lastSync }}
           onSyncEmails={handleSyncTelemetry}
           isSyncing={refreshing}
+        />
+
+        {/* GUIDED ONBOARDING & TWO-STAGE BOOTSTRAP / INCREMENTAL BANNER */}
+        <CrawlGuideBanner
+          readiness={readiness}
+          isHunting={isHunting}
+          isRunning={isPipelineRunning}
+          isStopping={isStopping}
+          isActionPending={togglingHunt}
+          activePhase={activePhase}
+          activeMode={activeMode}
+          statusHint={schedulerHint}
+          onStartBootstrap={handleStartBootstrap}
+          onStartIncremental={handleStartIncremental}
+          onStopPipeline={handleStopPipeline}
         />
 
         {/* FULL-WIDTH PIPELINE VITALS (5 CARDS) */}

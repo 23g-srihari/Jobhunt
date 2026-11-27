@@ -104,13 +104,23 @@ export interface HuntPurgeResult {
   retention_days: number;
 }
 
+export type PipelinePhase = 'IDLE' | 'CRAWLING' | 'ENRICHING' | 'AI_MATCHING' | string;
+export type PipelineMode = 'NONE' | 'BOOTSTRAP' | 'INCREMENTAL' | 'MANUAL' | string;
+
 export interface StartReadinessResponse {
   can_start: boolean;
   total_resumes: number;
   active_batches: number;
   missing_requirements: string[];
+  has_ai_key: boolean;
+  total_units: number;
+  bootstrapped_units: number;
+  pending_bootstrap_units: number;
   is_bootstrap_complete: boolean;
   scheduler_active: boolean;
+  is_running: boolean;
+  active_phase: PipelinePhase;
+  active_mode: PipelineMode;
 }
 
 export interface SchedulerControlResponse {
@@ -119,6 +129,10 @@ export interface SchedulerControlResponse {
   next_slot: string | null;
   wait_seconds: number;
   message: string;
+  is_running: boolean;
+  active_phase: PipelinePhase;
+  active_mode: PipelineMode;
+  is_bootstrap_complete: boolean;
 }
 
 export const collectionService = {
@@ -176,6 +190,13 @@ export const collectionService = {
 
   async getSystemReadiness(): Promise<StartReadinessResponse> {
     return apiRequest<StartReadinessResponse>('/system/readiness');
+  },
+
+  async startBootstrapCrawl(resultsWanted = 20): Promise<SchedulerControlResponse> {
+    const params = new URLSearchParams({ results_wanted: String(resultsWanted) });
+    return apiRequest<SchedulerControlResponse>(`/collect/bootstrap?${params.toString()}`, {
+      method: 'POST',
+    });
   },
 
   async getSchedulerStatus(): Promise<SchedulerControlResponse> {

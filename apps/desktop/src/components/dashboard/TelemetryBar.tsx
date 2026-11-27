@@ -2,13 +2,22 @@ import { Box, Typography, Button, alpha, IconButton, Tooltip } from '@mui/materi
 import SyncIcon from '@mui/icons-material/Sync';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
+import { PipelineMode, PipelinePhase, SchedulerControlResponse } from '@/services/collectionService';
 import { Activity } from '@/types/job';
 import { formatRelativeTime } from '@/utils/format';
 
 export interface TelemetryBarProps {
   isHunting: boolean;
+  isRunning?: boolean;
+  isStopping?: boolean;
   isToggling?: boolean;
+  canStart?: boolean;
+  isBootstrapComplete?: boolean;
+  activePhase?: PipelinePhase;
+  activeMode?: PipelineMode;
+  schedulerStatus?: SchedulerControlResponse | null;
   onToggleHunt: () => void;
+  onStartBootstrap?: () => void;
   activities: Activity[];
   statusHint?: string | null;
   emailSyncInfo: { enabled: boolean; lastSync: string };
@@ -17,6 +26,9 @@ export interface TelemetryBarProps {
 }
 
 const MUTED = '#666666';
+const ACCENT = '#FF4D00';
+const SUCCESS = '#22C55E';
+const WARN = '#F59E0B';
 
 function formatLogTime(rawDate: string): string {
   const parsed = new Date(rawDate);
@@ -28,10 +40,35 @@ function formatLogTime(rawDate: string): string {
   });
 }
 
+function formatSlotCountdown(schedulerStatus?: SchedulerControlResponse | null): string {
+  if (!schedulerStatus) return 'ACTIVE';
+  const action = schedulerStatus.current_action;
+  if (action === 'WAITING_BLACKOUT_END') {
+    const mins = Math.max(1, Math.round((schedulerStatus.wait_seconds || 0) / 60));
+    return `QUIET HOURS (${mins}M)`;
+  }
+  if (schedulerStatus.next_slot) {
+    const slotClock = schedulerStatus.next_slot.includes(':')
+      ? schedulerStatus.next_slot.split(':').slice(-2).join(':')
+      : schedulerStatus.next_slot;
+    const mins = Math.max(0, Math.round((schedulerStatus.wait_seconds || 0) / 60));
+    return mins > 0 ? `NEXT ${slotClock} (${mins}M)` : `SLOT ${slotClock}`;
+  }
+  return 'ACTIVE';
+}
+
 export function TelemetryBar({
   isHunting,
+  isRunning = false,
+  isStopping = false,
   isToggling = false,
+  canStart = true,
+  isBootstrapComplete = false,
+  activePhase = 'IDLE',
+  activeMode = 'NONE',
+  schedulerStatus = null,
   onToggleHunt,
+  onStartBootstrap,
   activities,
   statusHint,
   emailSyncInfo,
@@ -51,6 +88,66 @@ export function TelemetryBar({
     0
   );
   const animationDurationSec = Math.max(18, Math.round(totalChars * 0.16));
+
+  const isActiveOrBusy = isHunting || isRunning;
+  const isBootstrapBusy = isRunning && activeMode === 'BOOTSTRAP';
+
+  let dotColor = MUTED;
+  let modeBadgeText = 'SETUP REQUIRED';
+  let modeBadgeColor = MUTED;
+
+  if (!canStart) {
+    dotColor = WARN;
+    modeBadgeText = 'SETUP REQUIRED';
+    modeBadgeColor = WARN;
+  } else if (isStopping) {
+    dotColor = '#EF4444';
+    modeBadgeText = 'STOPPING...';
+    modeBadgeColor = '#EF4444';
+  } else if (isBootstrapBusy) {
+    dotColor = ACCENT;
+    modeBadgeText = `BOOTSTRAP · ${activePhase.replace('_', ' ')}`;
+    modeBadgeColor = ACCENT;
+  } else if (isRunning) {
+    dotColor = SUCCESS;
+    modeBadgeText = `INCREMENTAL · ${activePhase.replace('_', ' ')}`;
+    modeBadgeColor = SUCCESS;
+  } else if (isHunting) {
+    dotColor = SUCCESS;
+    modeBadgeText = `INCREMENTAL · ${formatSlotCountdown(schedulerStatus)}`;
+    modeBadgeColor = SUCCESS;
+  } else if (isBootstrapComplete) {
+    dotColor = SUCCESS;
+    modeBadgeText = 'BOOTSTRAP DONE';
+    modeBadgeColor = SUCCESS;
+  } else {
+    dotColor = WARN;
+    modeBadgeText = 'BOOTSTRAP READY';
+    modeBadgeColor = WARN;
+  }
+
+  let buttonLabel = 'START INCREMENTAL';
+  let buttonColor = SUCCESS;
+  let buttonHandler = onToggleHunt;
+  let buttonDisabled = isToggling || isStopping;
+
+  if (isActiveOrBusy) {
+    buttonLabel = isStopping ? 'STOPPING...' : isBootstrapBusy ? 'STOP' : 'STOP';
+    buttonColor = '#EF4444';
+    buttonHandler = onToggleHunt;
+  } else if (!canStart) {
+    buttonLabel = 'SETUP';
+    buttonColor = MUTED;
+    buttonDisabled = true;
+  } else if (!isBootstrapComplete && onStartBootstrap) {
+    buttonLabel = isToggling ? 'WAIT...' : 'BOOTSTRAP';
+    buttonColor = ACCENT;
+    buttonHandler = onStartBootstrap;
+  } else {
+    buttonLabel = isToggling ? 'WAIT...' : 'START';
+    buttonColor = '#FFFFFF';
+    buttonHandler = onToggleHunt;
+  }
 
   return (
     <Box
@@ -75,60 +172,60 @@ export function TelemetryBar({
         sx={{
           display: 'flex',
           alignItems: 'center',
-          gap: 1.5,
+          gap: 1.25,
           flexShrink: 0,
           borderRight: { xs: 'none', md: '1px solid rgba(255,255,255,0.1)' },
-          pr: { xs: 0, md: 3 },
+          pr: { xs: 0, md: 2.5 },
         }}
       >
         <FiberManualRecordIcon
           sx={{
             fontSize: 10,
-            color: isHunting ? '#22C55E' : MUTED,
+            color: dotColor,
             '@keyframes telemetryPulse': {
               '0%': { opacity: 0.5, transform: 'scale(1)' },
               '50%': { opacity: 1, transform: 'scale(1.15)' },
               '100%': { opacity: 0.5, transform: 'scale(1)' },
             },
-            animation: isHunting ? 'telemetryPulse 2s infinite' : 'none',
+            animation: isActiveOrBusy && !isStopping ? 'telemetryPulse 2s infinite' : 'none',
           }}
         />
-        {isHunting && (
-          <Tooltip title={statusHint || 'Autonomous scheduler loop active'} arrow>
-            <Typography
-              sx={{
-                fontSize: '0.65rem',
-                fontWeight: 900,
-                fontFamily: "'JetBrains Mono', monospace",
-                color: '#22C55E',
-                cursor: 'default',
-              }}
-            >
-              AGENT_LIVE
-            </Typography>
-          </Tooltip>
-        )}
+        <Tooltip title={statusHint || 'Orchestrator pipeline state'} arrow>
+          <Typography
+            sx={{
+              fontSize: '0.64rem',
+              fontWeight: 900,
+              fontFamily: "'JetBrains Mono', monospace",
+              color: modeBadgeColor,
+              letterSpacing: '0.03em',
+              cursor: 'default',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {modeBadgeText}
+          </Typography>
+        </Tooltip>
         <Button
           size="small"
-          disabled={isToggling}
-          onClick={onToggleHunt}
+          disabled={buttonDisabled}
+          onClick={buttonHandler}
           variant="outlined"
           sx={{
             height: 24,
-            minWidth: 80,
+            minWidth: 74,
             fontSize: '0.6rem',
             fontWeight: 900,
             fontFamily: "'JetBrains Mono', monospace",
             borderRadius: 0,
-            color: isHunting ? '#EF4444' : '#fff',
-            borderColor: isHunting ? alpha('#EF4444', 0.4) : 'rgba(255,255,255,0.2)',
+            color: buttonColor,
+            borderColor: alpha(buttonColor, 0.45),
             '&:hover': {
-              borderColor: isHunting ? '#EF4444' : '#fff',
-              bgcolor: isHunting ? alpha('#EF4444', 0.05) : alpha('#fff', 0.05),
+              borderColor: buttonColor,
+              bgcolor: alpha(buttonColor, 0.08),
             },
           }}
         >
-          {isToggling ? 'WAIT...' : isHunting ? 'ABORT' : 'HUNT'}
+          {buttonLabel}
         </Button>
       </Box>
 
@@ -146,7 +243,7 @@ export function TelemetryBar({
           },
         }}
       >
-        <TerminalIcon sx={{ fontSize: 14, color: isHunting ? '#22C55E' : MUTED, flexShrink: 0 }} />
+        <TerminalIcon sx={{ fontSize: 14, color: isActiveOrBusy ? dotColor : MUTED, flexShrink: 0 }} />
         {tickerSegments.length === 0 ? (
           <Typography
             sx={{

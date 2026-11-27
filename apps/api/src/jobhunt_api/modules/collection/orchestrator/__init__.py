@@ -1,5 +1,6 @@
 """Master collection orchestrator binding scheduler, runner, and SQLite."""
 
+from .bootstrap import BootstrapSummary
 from .engine import MasterCollectionOrchestrator
 from .models import (
     BlackoutBlockedError,
@@ -15,6 +16,7 @@ from .models import (
 
 __all__ = [
     "BlackoutBlockedError",
+    "BootstrapSummary",
     "ConfigurationLimitExceededError",
     "CrawlRunOutcome",
     "MasterCollectionOrchestrator",
