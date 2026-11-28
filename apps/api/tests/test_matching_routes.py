@@ -24,6 +24,7 @@ from jobhunt_api.modules.collection.storage import (
     init_database,
 )
 from jobhunt_api.modules.matching import (
+    HYBRID_DEFAULT_CONCURRENCY,
     InterviewRound,
     JobMatchEvaluationResult,
     JobMatchEvaluator,
@@ -139,6 +140,7 @@ def test_get_matching_settings(test_env: dict[str, Any]) -> None:
     assert resp.status_code == HTTPStatus.OK
     data = resp.json()
     assert data["concurrency"] == 5
+    assert data["hybrid_mode_enabled"] is False
     assert data["match_threshold"] == 70
     assert data["has_api_key"] is False
 
@@ -160,6 +162,40 @@ def test_update_matching_settings(test_env: dict[str, Any]) -> None:
     assert data["match_threshold"] == 75
     assert data["has_api_key"] is True
     assert data["masked_api_key"].startswith("sk-or-v1-")
+
+
+def test_update_settings_hybrid_mode_validation_and_lock(
+    test_env: dict[str, Any],
+) -> None:
+    client: TestClient = test_env["client"]
+
+    # Reject enabling Hybrid when selected_model is :free
+    bad_model = client.post(
+        "/api/matching/settings",
+        json={
+            "selected_model": "meta-llama/llama-3.3-70b-instruct:free",
+            "hybrid_mode_enabled": True,
+        },
+    )
+    assert bad_model.status_code == HTTPStatus.BAD_REQUEST
+    assert "paid fallback model" in bad_model.json()["detail"].lower()
+
+    # Enable Hybrid properly with paid fallback model
+    ok = client.post(
+        "/api/matching/settings",
+        json={
+            "selected_model": "deepseek/deepseek-chat",
+            "hybrid_mode_enabled": True,
+        },
+    )
+    assert ok.status_code == HTTPStatus.OK
+    assert ok.json()["hybrid_mode_enabled"] is True
+    assert ok.json()["concurrency"] == HYBRID_DEFAULT_CONCURRENCY
+
+    # Reject changing concurrency up or down while Hybrid is active
+    locked = client.post("/api/matching/settings", json={"concurrency": 8})
+    assert locked.status_code == HTTPStatus.BAD_REQUEST
+    assert "disable hybrid mode" in locked.json()["detail"].lower()
 
 
 def test_update_settings_concurrency_boundaries(test_env: dict[str, Any]) -> None:
@@ -220,7 +256,9 @@ def test_test_connection_mocked(test_env: dict[str, Any]) -> None:
         assert resp.json()["valid"] is True
 
 
-def test_list_models_dynamic_filtering(test_env: dict[str, Any]) -> None:
+def test_list_models_dynamic_filtering_and_real_cache_detection(
+    test_env: dict[str, Any],
+) -> None:
     client: TestClient = test_env["client"]
     fake_data = [
         {
@@ -228,7 +266,25 @@ def test_list_models_dynamic_filtering(test_env: dict[str, Any]) -> None:
             "name": "Llama 3.3 Free",
             "context_length": 131072,
             "architecture": {"modality": "text->text"},
-            "pricing": {"prompt": "0.0", "completion": "0.0"},
+            "pricing": {"prompt": "0.0", "completion": "0.0", "input_cache_read": "0"},
+        },
+        {
+            "id": "deepseek/deepseek-chat",
+            "name": "DeepSeek Chat",
+            "context_length": 128000,
+            "architecture": {"modality": "text->text"},
+            "pricing": {
+                "prompt": "0.0000003",
+                "completion": "0.0000009",
+                "input_cache_read": "0.000000075",
+            },
+        },
+        {
+            "id": "acme/plain-paid-model",
+            "name": "Acme Plain Paid",
+            "context_length": 64000,
+            "architecture": {"modality": "text->text"},
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
         },
         {
             "id": "black-forest-labs/flux-1-schnell",
@@ -246,10 +302,20 @@ def test_list_models_dynamic_filtering(test_env: dict[str, Any]) -> None:
 
         resp = client.get("/api/matching/models?refresh=true")
         assert resp.status_code == HTTPStatus.OK
-        models = resp.json()
-        assert len(models) == 1
-        assert models[0]["id"] == "meta-llama/llama-3.3-70b-instruct:free"
-        assert models[0]["is_free"] is True
+        models = {m["id"]: m for m in resp.json()}
+        assert len(models) == 3
+
+        assert models["meta-llama/llama-3.3-70b-instruct:free"]["is_free"] is True
+        assert (
+            models["meta-llama/llama-3.3-70b-instruct:free"]["supports_caching"]
+            is False
+        )
+
+        assert models["deepseek/deepseek-chat"]["supports_caching"] is True
+        assert models["deepseek/deepseek-chat"]["cached_prompt_price_per_m"] == 0.075
+
+        assert models["acme/plain-paid-model"]["is_free"] is False
+        assert models["acme/plain-paid-model"]["supports_caching"] is False
 
 
 def test_list_models_offline_empty(test_env: dict[str, Any]) -> None:

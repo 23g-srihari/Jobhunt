@@ -3,75 +3,59 @@
 import asyncio
 import contextlib
 import random
-import time
 from collections.abc import Callable, Sequence
 
 import httpx
 
 from ...resumes import ResumeDetail
 from ..contracts import JobMatchEvaluationResult, JobMatchTarget
-from ..evaluator import EvaluationFatalError, JobMatchEvaluator
-from ..prompt import (
-    SYSTEM_PROMPT,
-    build_matching_user_prompt,
-    parse_llm_matching_response,
+from ..evaluator import JobMatchEvaluator
+from ..prompt import build_split_matching_prompt, parse_llm_matching_response
+from .openrouter_protocol import (
+    DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_READ_TIMEOUT_SECONDS,
+    MAX_RETRY_AFTER_CAP_SECONDS,
+    OPENROUTER_AUTH_KEY_URL,
+    OPENROUTER_COMPLETIONS_URL,
+    RETRY_BACKOFF_LADDER,
+    OpenRouterAuthenticationError,
+    OpenRouterConfigurationError,
+    OpenRouterCreditExhaustedError,
+    OpenRouterDailyLimitError,
+    OpenRouterError,
+    OpenRouterFatalError,
+    OpenRouterModelUnavailableError,
+    OpenRouterTransientError,
+    OpenRouterUnsupportedCacheError,
+    build_completion_request,
+    extract_error_message,
+    is_free_model,
+    parse_completion_response,
+    parse_retry_after,
+    raise_for_error_status,
+    record_usage_safely,
+    safe_exc_detail,
+    verify_openrouter_api_key,
 )
-
-OPENROUTER_COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_AUTH_KEY_URL = "https://openrouter.ai/api/v1/auth/key"
-DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
-DEFAULT_READ_TIMEOUT_SECONDS = 45.0
-DEFAULT_MAX_RETRIES = 3
-MAX_RETRY_AFTER_CAP_SECONDS = 30.0
-RETRY_BACKOFF_LADDER = (2.0, 6.0, 15.0)
-FREE_TIER_PACING_DELAY_SECONDS = 3.2
-HTTP_BAD_REQUEST = 400
-HTTP_UNAUTHORIZED = 401
-HTTP_PAYMENT_REQUIRED = 402
-HTTP_FORBIDDEN = 403
-HTTP_NOT_FOUND = 404
-HTTP_TOO_MANY_REQUESTS = 429
+from .openrouter_routing import FreeTierRateLimiter, HybridModelRouter
 
 LogEmitter = Callable[[str, str], None]
+UsageRecorder = Callable[..., None]
 
-
-def _safe_exc_detail(exc: Exception) -> str:
-    detail = " ".join(str(exc).split())
-    if len(detail) > 200:
-        detail = f"{detail[:197]}..."
-    return detail or exc.__class__.__name__
-
-
-class OpenRouterError(Exception):
-    """Base exception for OpenRouter operations."""
-
-
-class OpenRouterFatalError(OpenRouterError, EvaluationFatalError):
-    """Fatal non-transient error that trips the batch circuit breaker."""
-
-
-class OpenRouterConfigurationError(OpenRouterFatalError):
-    """Raised when API key or required client configuration is missing."""
-
-
-class OpenRouterAuthenticationError(OpenRouterFatalError):
-    """Fatal: Raised on HTTP 401/403 when API key is invalid or revoked."""
-
-
-class OpenRouterCreditExhaustedError(OpenRouterFatalError):
-    """Fatal: Raised on HTTP 402 when credit balance is depleted."""
-
-
-class OpenRouterDailyLimitError(OpenRouterFatalError):
-    """Fatal: Raised on HTTP 429 when daily free usage quota is exceeded."""
-
-
-class OpenRouterModelUnavailableError(OpenRouterFatalError):
-    """Fatal: Raised when model is decommissioned, not found (404), or down."""
-
-
-class OpenRouterTransientError(OpenRouterError):
-    """Retryable: Raised on rate limits or server blips."""
+__all__ = [
+    "OPENROUTER_AUTH_KEY_URL",
+    "OPENROUTER_COMPLETIONS_URL",
+    "OpenRouterAuthenticationError",
+    "OpenRouterConfigurationError",
+    "OpenRouterCreditExhaustedError",
+    "OpenRouterDailyLimitError",
+    "OpenRouterError",
+    "OpenRouterEvaluator",
+    "OpenRouterFatalError",
+    "OpenRouterModelUnavailableError",
+    "OpenRouterTransientError",
+]
 
 
 class OpenRouterEvaluator(JobMatchEvaluator):
@@ -89,6 +73,10 @@ class OpenRouterEvaluator(JobMatchEvaluator):
         self._selected_model = selected_model.strip()
         self._fallback_model = fallback_model.strip()
         self._log_emitter = log_emitter
+        self._usage_recorder: UsageRecorder | None = None
+        self._hybrid_router: HybridModelRouter | None = None
+        self._free_limiter = FreeTierRateLimiter()
+        self._plain_text_models: set[str] = set()
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(
                 connect=DEFAULT_CONNECT_TIMEOUT_SECONDS,
@@ -103,69 +91,138 @@ class OpenRouterEvaluator(JobMatchEvaluator):
             ),
         )
         self._owns_client = client is None
-        self._last_free_call_timestamp: float = 0.0
-        self._free_tier_lock = asyncio.Lock()
+
+    def attach_usage_recorder(self, recorder: UsageRecorder) -> None:
+        """Register a callback receiving token counts, cost, and cache hits."""
+        self._usage_recorder = recorder
+
+    def attach_hybrid_router(
+        self,
+        router: HybridModelRouter | None,
+        *,
+        rate_limiter: FreeTierRateLimiter | None = None,
+    ) -> None:
+        """Attach optional Hybrid Free/Paid router and custom 20-RPM pacer."""
+        self._hybrid_router = router
+        if rate_limiter is not None:
+            self._free_limiter = rate_limiter
 
     async def evaluate_job(
         self,
         target: JobMatchTarget,
         resumes: Sequence[ResumeDetail],
     ) -> JobMatchEvaluationResult:
-        """Evaluate single job target against candidate resumes with graceful stop."""
+        """Evaluate single job target via single model or Hybrid Free/Paid router."""
         if not self._api_key:
             raise OpenRouterConfigurationError(
                 "OpenRouter API key is not configured. Please save your key "
                 "in Settings."
             )
 
-        user_prompt = build_matching_user_prompt(target, resumes)
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ]
+        static_prefix, dynamic_suffix = build_split_matching_prompt(target, resumes)
+        if self._hybrid_router is not None:
+            return await self._evaluate_hybrid(target, static_prefix, dynamic_suffix)
+        return await self._evaluate_single_model(
+            self._selected_model, target.job_id, static_prefix, dynamic_suffix
+        )
 
+    async def _evaluate_hybrid(
+        self,
+        target: JobMatchTarget,
+        static_prefix: str,
+        dynamic_suffix: str,
+    ) -> JobMatchEvaluationResult:
+        assert self._hybrid_router is not None
+        tier_mode, candidates, is_probe = self._hybrid_router.plan_attempts()
         try:
-            raw_text = await self._dispatch_with_retry(self._selected_model, messages)
+            if tier_mode in ("FREE", "FREE_PROBE"):
+                result = await self._try_free_pool(
+                    candidates, static_prefix, dynamic_suffix, is_probe=is_probe
+                )
+                if result is not None:
+                    return result
+            paid_model = self._hybrid_router.paid_model or self._selected_model
+            return await self._evaluate_single_model(
+                paid_model, target.job_id, static_prefix, dynamic_suffix
+            )
+        finally:
+            if is_probe:
+                self._hybrid_router.release_probe()
+
+    async def _try_free_pool(
+        self,
+        candidates: Sequence[str],
+        static_prefix: str,
+        dynamic_suffix: str,
+        *,
+        is_probe: bool,
+    ) -> JobMatchEvaluationResult | None:
+        assert self._hybrid_router is not None
+        for model in candidates:
+            await self._free_limiter.acquire()
+            try:
+                raw = await self._post_once(model, static_prefix, dynamic_suffix)
+                parsed = parse_llm_matching_response(raw)
+                if self._hybrid_router.mark_free_success(model, was_probe=is_probe):
+                    self._emit_log(
+                        "INFO",
+                        f"Free model '{model}' recovered; routing back to Free pool.",
+                    )
+                return parsed
+            except OpenRouterAuthenticationError, OpenRouterCreditExhaustedError:
+                raise
+            except OpenRouterDailyLimitError as exc:
+                utc_day = self._hybrid_router.mark_daily_limit_exhausted()
+                self._emit_log(
+                    "WARNING",
+                    f"OpenRouter daily :free quota reached ({utc_day} UTC): {exc}. "
+                    f"Switching to Paid model '{self._hybrid_router.paid_model}'.",
+                )
+                return None
+            except (OpenRouterError, ValueError, httpx.HTTPError) as exc:
+                self._hybrid_router.mark_free_model_failed(model)
+                self._emit_log(
+                    "WARNING",
+                    f"Free model '{model}' failed ({safe_exc_detail(exc)}); rotating.",
+                )
+
+        cooldown = self._hybrid_router.mark_free_pool_congested(is_probe=is_probe)
+        mins = max(1, int(cooldown // 60))
+        self._emit_log(
+            "WARNING",
+            f"All {len(candidates)} free models unavailable/429; using Paid model "
+            f"'{self._hybrid_router.paid_model}' for {mins}m before next probe.",
+        )
+        return None
+
+    async def _evaluate_single_model(
+        self,
+        model: str,
+        job_id: str,
+        static_prefix: str,
+        dynamic_suffix: str,
+    ) -> JobMatchEvaluationResult:
+        try:
+            raw_text = await self._dispatch_with_retry(
+                model, static_prefix, dynamic_suffix
+            )
             return parse_llm_matching_response(raw_text)
         except OpenRouterFatalError:
             raise
         except Exception as exc:
             raise OpenRouterModelUnavailableError(
-                f"Model '{self._selected_model}' failed evaluation for job "
-                f"{target.job_id}: {exc}. Halting batch gracefully."
+                f"Model '{model}' failed evaluation for job {job_id}: {exc}. "
+                "Halting batch gracefully."
             ) from exc
 
     async def test_connection(
-        self,
-        candidate_key: str | None = None,
+        self, candidate_key: str | None = None
     ) -> tuple[bool, str]:
         """Test API key validity against OpenRouter auth endpoint."""
         key_to_test = candidate_key.strip() if candidate_key else self._api_key
         if not key_to_test:
             return False, "API key cannot be blank."
-
-        headers = {
-            "Authorization": f"Bearer {key_to_test}",
-            "HTTP-Referer": "http://localhost:3000",
-            "X-Title": "JobHunt Desktop",
-        }
-        try:
-            response = await self._client.get(
-                OPENROUTER_AUTH_KEY_URL, headers=headers, timeout=10.0
-            )
-            if response.status_code == 200:
-                data = response.json().get("data", {})
-                label = data.get("label") or "Active Key"
-                limit_info = data.get("limit") or "Unlimited"
-                return True, f"Connected to OpenRouter ({label}, Limit: {limit_info})."
-            if response.status_code in (HTTP_UNAUTHORIZED, HTTP_FORBIDDEN):
-                return False, "Invalid OpenRouter API key (HTTP 401 Unauthorized)."
-            return (
-                False,
-                f"Connection test failed with HTTP status {response.status_code}.",
-            )
-        except Exception as exc:
-            return False, f"Network error during connection test: {exc}"
+        return await verify_openrouter_api_key(self._client, key_to_test)
 
     async def close(self) -> None:
         """Close internal HTTP client if owned."""
@@ -173,37 +230,14 @@ class OpenRouterEvaluator(JobMatchEvaluator):
             await self._client.aclose()
 
     async def _dispatch_with_retry(
-        self,
-        model: str,
-        messages: list[dict[str, str]],
+        self, model: str, static_prefix: str, dynamic_suffix: str
     ) -> str:
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": 0.1,
-            "response_format": {"type": "json_object"},
-        }
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "HTTP-Referer": "http://localhost:3000",
-            "X-Title": "JobHunt Desktop",
-            "Content-Type": "application/json",
-        }
-
-        if model.endswith(":free"):
-            await self._enforce_free_tier_pacing()
-
+        if is_free_model(model):
+            await self._free_limiter.acquire()
         last_error: Exception | None = None
-
         for attempt in range(1, DEFAULT_MAX_RETRIES + 1):
-            response: httpx.Response | None = None
             try:
-                response = await self._client.post(
-                    OPENROUTER_COMPLETIONS_URL,
-                    headers=headers,
-                    json=payload,
-                )
-                return self._handle_response_status(response, model)
+                return await self._post_once(model, static_prefix, dynamic_suffix)
             except OpenRouterFatalError:
                 raise
             except OpenRouterTransientError as exc:
@@ -213,117 +247,90 @@ class OpenRouterEvaluator(JobMatchEvaluator):
                         f"Model '{model}' failed after {DEFAULT_MAX_RETRIES} attempts: "
                         f"{last_error}. Please select an active model in Settings."
                     ) from exc
-                sleep_duration = self._calculate_backoff_sleep(response, attempt)
+                delay = (
+                    exc.retry_after
+                    if exc.retry_after is not None
+                    else self._calculate_backoff_sleep(None, attempt)
+                )
                 self._emit_log(
                     "WARNING",
-                    f"Transient error on '{model}' [{exc.__class__.__name__}]: "
-                    f"{_safe_exc_detail(exc)}. Retrying in {sleep_duration:.1f}s "
-                    f"(attempt {attempt}/{DEFAULT_MAX_RETRIES}).",
+                    f"Transient error on '{model}': {safe_exc_detail(exc)}. "
+                    f"Retrying in {delay:.1f}s (attempt {attempt}/"
+                    f"{DEFAULT_MAX_RETRIES}).",
                 )
-                await asyncio.sleep(sleep_duration)
+                await asyncio.sleep(delay)
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.NetworkError) as exc:
                 last_error = exc
                 if attempt == DEFAULT_MAX_RETRIES:
                     raise OpenRouterTransientError(
                         f"Network error on {model}: {exc}"
                     ) from exc
-                idx = min(attempt - 1, len(RETRY_BACKOFF_LADDER) - 1)
+                delay = self._calculate_backoff_sleep(None, attempt)
                 self._emit_log(
                     "WARNING",
-                    f"Network glitch on '{model}' [{exc.__class__.__name__}]: "
-                    f"{_safe_exc_detail(exc)}. Retrying in "
-                    f"{RETRY_BACKOFF_LADDER[idx]:.1f}s "
-                    f"(attempt {attempt}/{DEFAULT_MAX_RETRIES}).",
+                    f"Network glitch on '{model}': {safe_exc_detail(exc)}. "
+                    f"Retrying in {delay:.1f}s (attempt {attempt}/"
+                    f"{DEFAULT_MAX_RETRIES}).",
                 )
-                await asyncio.sleep(RETRY_BACKOFF_LADDER[idx])
-
+                await asyncio.sleep(delay)
         raise OpenRouterModelUnavailableError(
             f"Retries exhausted for model '{model}': {last_error}"
         )
+
+    async def _post_once(
+        self, model: str, static_prefix: str, dynamic_suffix: str
+    ) -> str:
+        use_cache = not is_free_model(model) and model not in self._plain_text_models
+        try:
+            return await self._execute_http_post(
+                model, static_prefix, dynamic_suffix, use_cache=use_cache
+            )
+        except OpenRouterUnsupportedCacheError:
+            self._plain_text_models.add(model)
+            return await self._execute_http_post(
+                model, static_prefix, dynamic_suffix, use_cache=False
+            )
+
+    async def _execute_http_post(
+        self, model: str, static_prefix: str, dynamic_suffix: str, *, use_cache: bool
+    ) -> str:
+        headers, payload = build_completion_request(
+            self._api_key,
+            model,
+            static_prefix,
+            dynamic_suffix,
+            use_cache_control=use_cache,
+        )
+        response = await self._client.post(
+            OPENROUTER_COMPLETIONS_URL, headers=headers, json=payload
+        )
+        if response.status_code == 200:
+            parsed = parse_completion_response(response)
+            record_usage_safely(
+                self._usage_recorder, model or self._selected_model, parsed
+            )
+            return parsed.content
+        err = extract_error_message(response)
+        retry_after = parse_retry_after(response.headers.get("Retry-After"))
+        raise_for_error_status(
+            response.status_code,
+            model,
+            err,
+            used_cache=use_cache,
+            retry_after=retry_after,
+        )
+        raise OpenRouterTransientError(err, retry_after=retry_after)
 
     def _calculate_backoff_sleep(
         self, response: httpx.Response | None, attempt: int
     ) -> float:
         """Extract Retry-After header or calculate stepped backoff with jitter."""
         if response is not None:
-            retry_after_str = response.headers.get("Retry-After")
-            if retry_after_str:
-                try:
-                    val = float(retry_after_str)
-                    return min(val, MAX_RETRY_AFTER_CAP_SECONDS)
-                except ValueError:
-                    pass
-
+            retry_after = parse_retry_after(response.headers.get("Retry-After"))
+            if retry_after is not None:
+                return min(retry_after, MAX_RETRY_AFTER_CAP_SECONDS)
         ladder_idx = min(attempt - 1, len(RETRY_BACKOFF_LADDER) - 1)
-        base = RETRY_BACKOFF_LADDER[ladder_idx]
-        return max(1.0, base * random.uniform(0.75, 1.25))
-
-    def _handle_response_status(self, response: httpx.Response, model: str) -> str:
-        status = response.status_code
-        if status == 200:
-            return self._extract_content_from_success(response)
-
-        error_message = self._extract_error_message(response)
-
-        if status in (HTTP_UNAUTHORIZED, HTTP_FORBIDDEN):
-            raise OpenRouterAuthenticationError(
-                f"Authentication failed (HTTP {status}): {error_message}"
-            )
-        if status == HTTP_PAYMENT_REQUIRED:
-            raise OpenRouterCreditExhaustedError(
-                f"Credit balance depleted (HTTP 402): {error_message}"
-            )
-        if status == HTTP_NOT_FOUND or (
-            status == HTTP_BAD_REQUEST and "model" in error_message.lower()
-        ):
-            raise OpenRouterModelUnavailableError(
-                f"Model '{model}' not found or removed on OpenRouter (HTTP {status}): "
-                f"{error_message}"
-            )
-        if status == HTTP_TOO_MANY_REQUESTS:
-            if "daily limit" in error_message.lower():
-                raise OpenRouterDailyLimitError(
-                    f"Daily free quota exceeded (HTTP 429): {error_message}"
-                )
-            raise OpenRouterTransientError(
-                f"Rate limit exceeded (HTTP 429) on {model}: {error_message}"
-            )
-
-        raise OpenRouterTransientError(
-            f"OpenRouter error (HTTP {status}) on {model}: {error_message}"
-        )
-
-    def _extract_content_from_success(self, response: httpx.Response) -> str:
-        data = response.json()
-        choices = data.get("choices")
-        if not choices or not isinstance(choices, list):
-            raise OpenRouterTransientError(
-                "Malformed OpenRouter response: missing choices."
-            )
-        message = choices[0].get("message", {})
-        content = message.get("content")
-        if not content or not str(content).strip():
-            raise OpenRouterTransientError("OpenRouter returned empty message content.")
-        return str(content)
-
-    def _extract_error_message(self, response: httpx.Response) -> str:
-        try:
-            error_data = response.json().get("error", {})
-            if isinstance(error_data, dict):
-                return str(error_data.get("message") or response.text)
-            return str(error_data)
-        except Exception:
-            return response.text
-
-    async def _enforce_free_tier_pacing(self) -> None:
-        """Enforce inter-request delay to guarantee requests stay under 20 RPM."""
-        async with self._free_tier_lock:
-            now = time.monotonic()
-            elapsed = now - self._last_free_call_timestamp
-            if elapsed < FREE_TIER_PACING_DELAY_SECONDS:
-                wait_time = FREE_TIER_PACING_DELAY_SECONDS - elapsed
-                await asyncio.sleep(wait_time)
-            self._last_free_call_timestamp = time.monotonic()
+        return max(1.0, RETRY_BACKOFF_LADDER[ladder_idx] * random.uniform(0.75, 1.25))
 
     def _emit_log(self, level: str, message: str) -> None:
         if self._log_emitter:

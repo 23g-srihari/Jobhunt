@@ -17,7 +17,11 @@ from ...modules.collection.adapters.jobspy import (
 from ...modules.collection.contracts import JobSourceName
 from ...modules.collection.job_source import JobSource
 from ...modules.collection.observability import LogEvent
-from ...modules.collection.orchestrator.notifier import push_notification
+from ...modules.collection.orchestrator.notifier import (
+    clear_code_red,
+    collect_quarantined_sources,
+    push_notification,
+)
 from ...modules.collection.planning import (
     CollectionPlan,
     CollectionPlanner,
@@ -73,6 +77,7 @@ def _emit_collector_log(request: Request, level: str, message: str) -> None:
 def _emit_patch_notification(request: Request, result: PatchUpgradeResult) -> None:
     repo = getattr(request.app.state, "repository", None)
     broadcaster = getattr(request.app.state, "log_broadcaster", None)
+    state_store = getattr(request.app.state, "collection_state_store", None)
     if result.status == PatchUpgradeStatus.PATCH_VERIFIED:
         push_notification(
             repo,
@@ -84,6 +89,10 @@ def _emit_patch_notification(request: Request, result: PatchUpgradeResult) -> No
                 action_route="/settings",
             ),
         )
+        if state_store is not None and not collect_quarantined_sources(
+            state_store.list_states()
+        ):
+            clear_code_red(repo, broadcaster)
     elif result.status in (
         PatchUpgradeStatus.PATCH_PROBE_FAILED,
         PatchUpgradeStatus.UPGRADE_FAILED,
@@ -101,7 +110,10 @@ def _emit_patch_notification(request: Request, result: PatchUpgradeResult) -> No
 
 
 def _patch_result_log_level(status: PatchUpgradeStatus) -> str:
-    healthy = (PatchUpgradeStatus.PATCH_VERIFIED, PatchUpgradeStatus.NO_PATCH_AVAILABLE)
+    healthy = (
+        PatchUpgradeStatus.PATCH_VERIFIED,
+        PatchUpgradeStatus.NO_PATCH_AVAILABLE,
+    )
     return "INFO" if status in healthy else "WARNING"
 
 
@@ -117,8 +129,7 @@ def preview_collection_plan(
 ) -> CollectionPlanResponse:
     """Preview which keyword groups will be collected and their lookback windows."""
     all_profiles = tuple(
-        to_search_profile(response)
-        for response in service.list_profiles(active_only=False)
+        to_search_profile(r) for r in service.list_profiles(active_only=False)
     )
     planner = CollectionPlanner(state_store)
     planner.synchronize_retirements(all_profiles)
@@ -156,20 +167,14 @@ def collect_jobs_for_profile(
         )
 
     all_profiles = tuple(
-        to_search_profile(response)
-        for response in service.list_profiles(active_only=False)
+        to_search_profile(r) for r in service.list_profiles(active_only=False)
     )
     planner = CollectionPlanner(state_store)
     planner.synchronize_retirements(all_profiles)
     plan = planner.plan((profile,))
-    executor = PlannedCollectionService(
-        collectors=collectors,
-        state_store=state_store,
-    )
+    executor = PlannedCollectionService(collectors=collectors, state_store=state_store)
     result = executor.execute(
-        plan,
-        results_wanted=results_wanted,
-        fetch_descriptions=fetch_descriptions,
+        plan, results_wanted=results_wanted, fetch_descriptions=fetch_descriptions
     )
 
     units = [unit_summary(outcome, state_store) for outcome in result.unit_outcomes]
@@ -180,9 +185,7 @@ def collect_jobs_for_profile(
         duplicate_count=result.duplicate_count,
         unique_jobs_found=len(result.jobs),
         units=units,
-        source_summaries=[
-            summary for unit in units for summary in unit.source_summaries
-        ],
+        source_summaries=[s for u in units for s in u.source_summaries],
         jobs=list(result.jobs),
     )
 
@@ -267,7 +270,7 @@ def upgrade_and_verify_sources(
     collectors: CollectorsDep,
     body: PatchUpgradeRequest | None = None,
 ) -> PatchUpgradeResponse:
-    """Upgrade python-jobspy, compare versions, and un-quarantine upon probe success."""
+    """Upgrade python-jobspy, compare versions, and un-quarantine on probe pass."""
     request_data = body or PatchUpgradeRequest()
     target_source: JobSourceName | None = None
     if request_data.source:
@@ -328,8 +331,8 @@ def upgrade_and_verify_specific_source(
     _emit_collector_log(
         request,
         lvl,
-        f"JobSpy patch/probe for {source.value} [{result.status.value}]: "
-        f"{result.message}",
+        f"JobSpy patch/probe for {source.value} "
+        f"[{result.status.value}]: {result.message}",
     )
     _emit_patch_notification(request, result)
     return PatchUpgradeResponse(

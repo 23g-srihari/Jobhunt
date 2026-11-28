@@ -84,6 +84,24 @@ class OpenRouterModelInfo(BaseModel):
     is_free: bool = Field(description="Whether model is free of token charges")
 
 
+def _extract_cache_pricing(
+    pricing: dict[str, Any], *, is_free: bool
+) -> tuple[bool, float]:
+    """Detect genuine prompt-caching support from OpenRouter pricing metadata."""
+    if is_free:
+        return False, 0.0
+    raw_cache_val = pricing.get("input_cache_read")
+    if raw_cache_val is None:
+        raw_cache_val = pricing.get("cached_prompt")
+    if raw_cache_val is None:
+        return False, 0.0
+    with contextlib.suppress(ValueError, TypeError):
+        numeric = max(0.0, float(raw_cache_val))
+        multiplier = 1_000_000 if numeric < 1 else 1
+        return True, round(numeric * multiplier, 4)
+    return False, 0.0
+
+
 def parse_openrouter_models(
     data: list[dict[str, Any]],
 ) -> list[OpenRouterModelInfo]:
@@ -100,31 +118,32 @@ def parse_openrouter_models(
             continue
 
         pricing = item.get("pricing") or {}
-        prompt_p, comp_p, cached_p = 0.0, 0.0, 0.0
+        prompt_p, comp_p = 0.0, 0.0
         with contextlib.suppress(ValueError, TypeError):
-            raw_prompt = float(pricing.get("prompt") or 0.0)
-            prompt_p = max(0.0, raw_prompt * 1_000_000)
-            raw_comp = float(pricing.get("completion") or 0.0)
-            comp_p = max(0.0, raw_comp * 1_000_000)
-            raw_cached = float(pricing.get("cached_prompt") or raw_prompt * 0.25)
-            multiplier = 1_000_000 if raw_cached < 1 else 1
-            cached_p = max(0.0, raw_cached * multiplier)
+            prompt_p = max(0.0, float(pricing.get("prompt") or 0.0) * 1_000_000)
+            comp_p = max(0.0, float(pricing.get("completion") or 0.0) * 1_000_000)
 
         ctx_len = 4096
         with contextlib.suppress(ValueError, TypeError):
-            raw_ctx = int(item.get("context_length") or 4096)
-            ctx_len = max(0, raw_ctx)
+            ctx_len = max(0, int(item.get("context_length") or 4096))
 
-        is_free = mid.endswith(":free") or (prompt_p == 0.0 and comp_p == 0.0)
+        is_free = (
+            mid.endswith(":free")
+            or mid == "openrouter/free"
+            or (prompt_p == 0.0 and comp_p == 0.0)
+        )
+        supports_caching, cached_p = _extract_cache_pricing(
+            pricing if isinstance(pricing, dict) else {}, is_free=is_free
+        )
         parsed.append(
             OpenRouterModelInfo(
                 id=mid,
                 name=str(item.get("name") or mid),
                 context_length=ctx_len,
                 prompt_price_per_m=round(prompt_p, 4),
-                cached_prompt_price_per_m=round(cached_p, 4),
+                cached_prompt_price_per_m=cached_p,
                 completion_price_per_m=round(comp_p, 4),
-                supports_caching=not is_free,
+                supports_caching=supports_caching,
                 is_free=is_free,
             )
         )

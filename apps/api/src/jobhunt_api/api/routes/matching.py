@@ -30,12 +30,19 @@ from ..schemas.matching import (
 )
 from .approved_jobs import router as approved_jobs_router
 from .logs import BroadcasterDep
+from .matching_usage import router as matching_usage_router
 
 router = APIRouter(prefix="/api/matching", tags=["matching"])
 router.include_router(approved_jobs_router)
+router.include_router(matching_usage_router)
 
 _cached_models: tuple[float, list[OpenRouterModelInfo]] = (0.0, [])
 _MODELS_CACHE_TTL = 3600.0
+
+
+def get_cached_free_model_ids() -> list[str]:
+    """Return cached live free OpenRouter model IDs when catalog is warm."""
+    return [m.id for m in _cached_models[1] if m.is_free]
 
 
 def get_settings_manager(request: Request) -> MatchingSettingsManager:
@@ -96,6 +103,7 @@ def get_matching_settings(manager: SettingsDep) -> MatchingSettingsPublic:
         has_api_key=bool(settings.openrouter_api_key),
         selected_model=settings.selected_model,
         fallback_model=settings.fallback_model,
+        hybrid_mode_enabled=settings.hybrid_mode_enabled,
         concurrency=settings.concurrency,
         match_threshold=settings.match_threshold,
         updated_at=settings.updated_at,
@@ -134,6 +142,7 @@ def update_matching_settings(
         broadcaster,
         "INFO",
         f"Updated AI matching settings (model={updated.selected_model}, "
+        f"hybrid={updated.hybrid_mode_enabled}, "
         f"threshold={updated.match_threshold}%, concurrency={updated.concurrency}).",
     )
     return get_matching_settings(manager)
@@ -271,7 +280,7 @@ def get_matching_telemetry(
     manager: SettingsDep,
     repo: RepoDep,
 ) -> MatchingTelemetryResponse:
-    """Return aggregate raw job count and pipeline stage telemetry."""
+    """Return aggregate raw job count and approved pipeline telemetry."""
     threshold = manager.get_settings().match_threshold
     counts = repo.get_matching_telemetry(match_threshold=threshold)
     return MatchingTelemetryResponse(

@@ -1,5 +1,6 @@
 """Unit tests for AI matching settings storage and OpenRouter credentials."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from jobhunt_api.modules.matching.settings import (
     DEFAULT_FALLBACK_MODEL,
     DEFAULT_MATCH_THRESHOLD,
     DEFAULT_SELECTED_MODEL,
+    HYBRID_DEFAULT_CONCURRENCY,
     MatchingSettingsManager,
     MatchingSettingsUpdate,
     is_masked_key,
@@ -47,12 +49,84 @@ def test_default_settings_when_file_not_found(tmp_path: Path) -> None:
     assert settings.openrouter_api_key == ""
     assert settings.selected_model == DEFAULT_SELECTED_MODEL
     assert settings.fallback_model == DEFAULT_FALLBACK_MODEL
+    assert settings.hybrid_mode_enabled is False
     assert settings.concurrency == DEFAULT_CONCURRENCY
     assert settings.match_threshold == DEFAULT_MATCH_THRESHOLD
 
     public = manager.get_public_settings()
     assert public.has_api_key is False
+    assert public.hybrid_mode_enabled is False
     assert public.masked_api_key == ""
+
+
+def test_hybrid_mode_locks_concurrency_and_requires_paid_fallback(
+    tmp_path: Path,
+) -> None:
+    file_path = tmp_path / "hybrid_settings.json"
+    manager = MatchingSettingsManager(settings_path=file_path)
+
+    # Cannot enable Hybrid if selected_model is a free model
+    with pytest.raises(ValueError, match="paid fallback model"):
+        manager.update_settings(
+            MatchingSettingsUpdate(
+                selected_model="meta-llama/llama-3.3-70b-instruct:free",
+                hybrid_mode_enabled=True,
+            )
+        )
+
+    # Enabling Hybrid with a paid model locks concurrency to default
+    pub = manager.update_settings(
+        MatchingSettingsUpdate(
+            selected_model="deepseek/deepseek-chat",
+            hybrid_mode_enabled=True,
+        )
+    )
+    assert pub.hybrid_mode_enabled is True
+    assert pub.concurrency == HYBRID_DEFAULT_CONCURRENCY
+
+    # Increasing or decreasing concurrency while Hybrid is ON raises ValueError
+    for bad_conc in (1, 2, 4, 15):
+        with pytest.raises(ValueError, match="Disable Hybrid Mode first"):
+            manager.update_settings(MatchingSettingsUpdate(concurrency=bad_conc))
+
+    # Setting concurrency equal to locked default stays idempotent
+    same_pub = manager.update_settings(
+        MatchingSettingsUpdate(concurrency=HYBRID_DEFAULT_CONCURRENCY)
+    )
+    assert same_pub.concurrency == HYBRID_DEFAULT_CONCURRENCY
+
+    # Switching selected_model to :free while Hybrid is already ON also fails cleanly
+    with pytest.raises(ValueError, match="paid fallback model"):
+        manager.update_settings(
+            MatchingSettingsUpdate(selected_model="openrouter/free")
+        )
+
+    # Disabling Hybrid unlocks concurrency adjustments again
+    unlocked = manager.update_settings(
+        MatchingSettingsUpdate(hybrid_mode_enabled=False, concurrency=12)
+    )
+    assert unlocked.hybrid_mode_enabled is False
+    assert unlocked.concurrency == 12
+
+
+def test_hybrid_mode_normalizes_tampered_json_concurrency_on_load(
+    tmp_path: Path,
+) -> None:
+    file_path = tmp_path / "tampered_hybrid.json"
+    file_path.write_text(
+        json.dumps(
+            {
+                "selected_model": "deepseek/deepseek-chat",
+                "hybrid_mode_enabled": True,
+                "concurrency": 25,
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = MatchingSettingsManager(settings_path=file_path)
+    loaded = manager.get_settings()
+    assert loaded.hybrid_mode_enabled is True
+    assert loaded.concurrency == HYBRID_DEFAULT_CONCURRENCY
 
 
 def test_environment_variable_fallback(tmp_path: Path) -> None:

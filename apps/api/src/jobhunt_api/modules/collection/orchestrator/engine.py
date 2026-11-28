@@ -28,6 +28,7 @@ from .notifier import (
     announce_bootstrap_started,
     announce_scheduler_started,
     announce_stop_requested,
+    notify_enrichment_scraper_error,
     push_notification,
     request_matching_stop,
 )
@@ -165,7 +166,12 @@ class MasterCollectionOrchestrator:
         elif self.is_scheduler_active:
             stop_check = self._stop_event.is_set
         report = await execute_enrichment_stage(
-            self._enricher, limit=limit, stop_check=stop_check
+            self._enricher,
+            limit=limit,
+            stop_check=stop_check,
+            on_error=lambda err: notify_enrichment_scraper_error(
+                self._repo, self._broadcaster, err
+            ),
         )
         if enforce_preconditions:
             self._abort_if_invalid_mid_sweep("enrichment")
@@ -226,14 +232,13 @@ class MasterCollectionOrchestrator:
                 self._is_running = False
 
     def _emit(self, level: str, source: str, message: str) -> None:
-        self._broadcaster.publish(
-            LogEvent(
-                timestamp=self._now().astimezone(UTC),
-                level=level,
-                source=source,
-                message=message,
-            )
+        ev = LogEvent(
+            timestamp=self._now().astimezone(UTC),
+            level=level,
+            source=source,
+            message=message,
         )
+        self._broadcaster.publish(ev)
         self._repo.save_log(level=level, source=source, message=message)
 
     def get_scheduler_status(self) -> SchedulerControlResponse:
@@ -307,13 +312,13 @@ class MasterCollectionOrchestrator:
                 "Wait for bootstrap crawl to finish before starting incremental runs."
             )
         if self.is_scheduler_active:
-            status = self.get_scheduler_status()
-            return status.model_copy(
+            return self.get_scheduler_status().model_copy(
                 update={"message": "Scheduler is already running."}
             )
         self._stop_event.clear()
-        hooks = self._build_slot_hooks()
-        self._scheduler_task = asyncio.create_task(execute_scheduler_loop(hooks))
+        self._scheduler_task = asyncio.create_task(
+            execute_scheduler_loop(self._build_slot_hooks())
+        )
         status = self.get_scheduler_status()
         announce_scheduler_started(self._emit, self._notify, status.message)
         return status
@@ -335,10 +340,7 @@ class MasterCollectionOrchestrator:
             self._scheduler_task = None
         self._scheduler.mark_failed()
         announce_stop_requested(
-            self._emit,
-            self._notify,
-            was_scheduler=was_scheduler,
-            was_active=was_active,
+            self._emit, self._notify, was_scheduler=was_scheduler, was_active=was_active
         )
         return self.get_scheduler_status()
 

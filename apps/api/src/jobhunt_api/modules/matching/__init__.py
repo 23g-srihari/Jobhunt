@@ -11,6 +11,12 @@ from .adapters.openrouter import (
     OpenRouterModelUnavailableError,
     OpenRouterTransientError,
 )
+from .adapters.openrouter_routing import (
+    DEFAULT_FREE_MODEL_POOL,
+    FreeTierRateLimiter,
+    HybridModelRouter,
+    build_free_model_pool,
+)
 from .contracts import (
     ExperienceVerdict,
     InterviewRound,
@@ -24,6 +30,7 @@ from .evaluator import EvaluationFatalError, JobMatchEvaluator
 from .prompt import (
     SYSTEM_PROMPT,
     build_matching_user_prompt,
+    build_split_matching_prompt,
     extract_json_from_llm_response,
     parse_llm_matching_response,
     sanitize_text,
@@ -34,6 +41,7 @@ from .settings import (
     DEFAULT_FALLBACK_MODEL,
     DEFAULT_MATCH_THRESHOLD,
     DEFAULT_SELECTED_MODEL,
+    HYBRID_DEFAULT_CONCURRENCY,
     MatchingSettings,
     MatchingSettingsManager,
     MatchingSettingsPublic,
@@ -45,11 +53,15 @@ from .settings import (
 __all__ = [
     "DEFAULT_CONCURRENCY",
     "DEFAULT_FALLBACK_MODEL",
+    "DEFAULT_FREE_MODEL_POOL",
     "DEFAULT_MATCH_THRESHOLD",
     "DEFAULT_SELECTED_MODEL",
+    "HYBRID_DEFAULT_CONCURRENCY",
     "SYSTEM_PROMPT",
     "EvaluationFatalError",
     "ExperienceVerdict",
+    "FreeTierRateLimiter",
+    "HybridModelRouter",
     "InterviewRound",
     "JobMatchEvaluationResult",
     "JobMatchEvaluator",
@@ -71,7 +83,9 @@ __all__ = [
     "OpenRouterModelUnavailableError",
     "OpenRouterTransientError",
     "ResumeEvaluation",
+    "build_free_model_pool",
     "build_matching_user_prompt",
+    "build_split_matching_prompt",
     "extract_json_from_llm_response",
     "is_masked_key",
     "mask_api_key",

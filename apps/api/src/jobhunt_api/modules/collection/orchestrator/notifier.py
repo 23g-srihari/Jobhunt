@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from ..contracts import JobSourceName
 from ..observability import LogEvent, LogEventBroadcaster
 from ..planning.models import SearchUnitState
+from ..planning.outcomes import PlannedUnitOutcome, UnitOutcomeStatus
 from ..storage import JobHuntRepository, NotificationInput
 
 
@@ -30,6 +31,64 @@ def push_notification(
     return False
 
 
+def trigger_code_red(
+    repo: JobHuntRepository | None,
+    broadcaster: LogEventBroadcaster | None,
+    *,
+    title: str,
+    message: str,
+    sources: tuple[str, ...] = (),
+) -> bool:
+    """Latch persistent Code Red scraper failure state, log it, and emit SSE."""
+    if repo is None:
+        return False
+    log_msg = f"{title}: {message}"
+    with contextlib.suppress(Exception):
+        repo.trigger_code_red(title=title, message=message, sources=sources)
+        repo.save_log(level="ERROR", source="CODE_RED", message=log_msg)
+        if broadcaster is not None:
+            with contextlib.suppress(Exception):
+                broadcaster.publish(
+                    LogEvent(level="ERROR", source="CODE_RED", message=log_msg)
+                )
+        return True
+    return False
+
+
+def clear_code_red(
+    repo: JobHuntRepository | None,
+    broadcaster: LogEventBroadcaster | None,
+) -> bool:
+    """Acknowledge active Code Red scraper alert, log it, and notify UIs."""
+    if repo is None:
+        return False
+    clear_msg = "Code Red acknowledged and cleared."
+    with contextlib.suppress(Exception):
+        repo.acknowledge_code_red()
+        repo.save_log(level="INFO", source="CODE_RED", message=clear_msg)
+        if broadcaster is not None:
+            with contextlib.suppress(Exception):
+                broadcaster.publish(
+                    LogEvent(level="INFO", source="CODE_RED", message=clear_msg)
+                )
+        return True
+    return False
+
+
+def notify_enrichment_scraper_error(
+    repo: JobHuntRepository | None,
+    broadcaster: LogEventBroadcaster | None,
+    err: str,
+) -> None:
+    """Latch Code Red when description enrichment crashes unexpectedly."""
+    trigger_code_red(
+        repo,
+        broadcaster,
+        title="Code Red: Description Scraper Failed",
+        message=f"Description enrichment crashed: {err}",
+    )
+
+
 def collect_quarantined_sources(
     states: Iterable[SearchUnitState],
 ) -> set[JobSourceName]:
@@ -43,9 +102,10 @@ def notify_newly_quarantined(
     previously_quarantined: set[JobSourceName],
     states: Iterable[SearchUnitState],
 ) -> None:
-    """Persist one deduplicated warning per newly quarantined board."""
+    """Persist warning and raise Code Red per newly quarantined job board."""
     currently_quarantined = collect_quarantined_sources(states)
-    for source in sorted(currently_quarantined - previously_quarantined, key=str):
+    newly = sorted(currently_quarantined - previously_quarantined, key=str)
+    for source in newly:
         label = source.value.title()
         push_notification(
             repo,
@@ -61,6 +121,93 @@ def notify_newly_quarantined(
                 dedupe_key=f"quarantine-{source.value}",
             ),
         )
+    if newly:
+        labels = ", ".join(s.value.title() for s in newly)
+        trigger_code_red(
+            repo,
+            broadcaster,
+            title="Code Red: Scraper Board Quarantined",
+            message=(
+                f"{labels} stopped after repeated parser/HTML failures. "
+                "Update python-jobspy in Settings or stop crawl."
+            ),
+            sources=tuple(s.value for s in newly),
+        )
+
+
+def notify_failed_scraper_units(
+    repo: JobHuntRepository | None,
+    broadcaster: LogEventBroadcaster | None,
+    unit_outcomes: Iterable[PlannedUnitOutcome],
+) -> None:
+    """Trigger Code Red when all boards fail on a unit with non-throttle errors."""
+    failed_sources: list[str] = []
+    sample_error = ""
+    for outcome in unit_outcomes:
+        if outcome.status is not UnitOutcomeStatus.FAILED:
+            continue
+        structural = sorted(outcome.failed_sources - outcome.throttled_sources, key=str)
+        if not structural:
+            continue
+        for src in structural:
+            failed_sources.append(src.value)
+        if not sample_error:
+            for summary in outcome.source_summaries:
+                if summary.errors and summary.source.lower() in failed_sources:
+                    sample_error = summary.errors[0]
+                    break
+    unique_sources = tuple(dict.fromkeys(failed_sources))
+    if not unique_sources:
+        return
+    labels = ", ".join(s.title() for s in unique_sources)
+    detail = f" ({sample_error})" if sample_error else ""
+    msg = (
+        f"All scrapers failed on batch ({labels}){detail}. "
+        "Stop crawl or check Settings."
+    )
+    push_notification(
+        repo,
+        broadcaster,
+        NotificationInput(
+            title="Scraper Failure Detected",
+            message=msg,
+            notif_type="error",
+            action_route="/hunt-logs",
+        ),
+    )
+    trigger_code_red(
+        repo,
+        broadcaster,
+        title="Code Red: JobHunt Scraper Failed",
+        message=msg,
+        sources=unique_sources,
+    )
+
+
+def notify_sweep_scraper_error(
+    repo: JobHuntRepository | None,
+    broadcaster: LogEventBroadcaster | None,
+    run_id: str,
+    err: str,
+) -> None:
+    """Record unexpected sweep scraper exception notification and Code Red alarm."""
+    msg = f"Sweep {run_id} failed: {err}"
+    push_notification(
+        repo,
+        broadcaster,
+        NotificationInput(
+            title="Collection Sweep Error",
+            message=msg,
+            notif_type="error",
+            action_route="/hunt-logs",
+        ),
+    )
+    trigger_code_red(
+        repo,
+        broadcaster,
+        title="Code Red: Scraper Sweep Crashed",
+        message=msg,
+    )
 
 
 def announce_bootstrap_started(

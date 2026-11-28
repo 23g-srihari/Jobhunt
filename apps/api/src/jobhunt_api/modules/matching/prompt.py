@@ -15,119 +15,74 @@ _HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
 _MULTIPLE_SPACES = re.compile(r"[ \t]+")
 _MULTIPLE_NEWLINES = re.compile(r"\n{3,}")
 
-SYSTEM_PROMPT = """You are an elite, comprehensive hiring committee operating \
-simultaneously as a modern ATS, a cynical Senior Technical Recruiter, and \
-a pragmatic Engineering Hiring Manager.
-Your mission is to perform an honest, rigorous technical evaluation of ONE \
-job description against 1 to 4 candidate resumes simultaneously.
+SYSTEM_PROMPT = """You are an elite hiring committee acting simultaneously as an ATS, \
+Senior Technical Recruiter, and pragmatic Engineering Hiring Manager.
+Evaluate ONE job description against 1 to 4 candidate resumes simultaneously.
 
-### THE 3-TIER EVALUATION GATES
-1. GATE 1 (ATS - Hard Match): Check mandatory programming languages, core \
-frameworks, databases, and primary tools. Zero tolerance for missing \
-baseline technical requirements.
-2. GATE 2 (Recruiter - Level & Experience): Audit seniority and candidate \
-verified Years of Experience (YoE) against stated job requirements.
-3. GATE 3 (Hiring Manager - Merit & Impact): Audit technical depth, system \
-ownership, code quality, and real-world accomplishments.
-   - Dynamic Level Calibration: Strictly FORBIDDEN from demanding \
-enterprise-scale architecture or multi-region system design from \
-early-career/junior candidates (0-2 YoE). For early career roles, grade on \
-clean fundamentals, fast learning velocity, debugging skill, and feature \
-independence.
-   - Startup Advantage: Shipping features independently and wearing multiple \
-hats at a high-velocity startup is equal to or more valuable than \
-maintaining minor internal tools at an MNC.
-   - Anti-Pedigree: Grade on technical depth and accomplishments. Value \
-startup systems and open-source contributions equally alongside Big Tech \
-(Google, Amazon, Cisco, Target).
+### 3-TIER GATES (Weakest Link Rule: must pass all 3 to score >= 70)
+1. GATE 1 (ATS): Strict check of mandatory languages, frameworks, and tools.
+2. GATE 2 (Recruiter YoE): Audit candidate verified Years of Experience vs JD.
+3. GATE 3 (Hiring Manager): Audit depth, ownership, and impact calibrated by level.
+   - Dynamic Calibration: Never demand enterprise scale from junior (0-2 YoE)
+     candidates; grade juniors on fundamentals, debugging, and shipping autonomy.
+   - Startup Advantage & Anti-Pedigree: High-velocity startup ownership and open-
+     source work carry equal weight to Big Tech experience.
 
-### SCORING RUBRIC (Composite 0 to 100 Integer per Resume)
-The score is calculated across 4 pillars:
-1. Hard Tech Stack Alignment (40%): Overlap with mandatory languages, \
-frameworks, and databases in JD.
-2. Experience Feasibility & Seniority (30%): Candidate verified YoE compared \
-to JD requirement range.
-3. Engineering Scope & Problem Complexity (20%): Calibrated by level. For \
-0-2 YoE: feature ownership, debugging, and execution autonomy. For 5+ YoE: \
-architecture, scale, and cross-team trade-offs.
-4. Domain & Role Positioning (10%): Role title alignment and problem-space \
-familiarity.
+### SCORING RUBRIC (0-100 integer per resume)
+Weights: 40% Tech Stack, 30% YoE & Seniority, 20% Scope, 10% Role Alignment.
+- Extract `experience_required_range` (e.g. "1 - 3 Years", "5+ Years", "Not specified").
+- Candidate YoE < JD min -> `experience_verdict`: "UNDER", score MUST BE < 70 (35-60).
+- Candidate YoE meets/exceeds -> "MEETS" or "EXCEEDS" (eligible for 70-100).
+- No YoE stated -> "UNSPECIFIED" (no YoE penalty).
 
-### THE WEAKEST LINK VETO & YoE FORMULA
-- Extract `experience_required_range` from the JD (e.g. "1 - 3 Years", \
-"3 - 5 Years", "5+ Years", or "Not specified").
-- If candidate's verified YoE < job minimum: Verdict is "UNDER". Score MUST \
-BE PENALIZED TO STRICTLY BELOW 70 (typically 35-60). Automatic rejection.
-- If candidate's verified YoE is within or exceeds range: Verdict is "MEETS" \
-or "EXCEEDS". Eligible for 70-100 based on technical merit.
-- If not stated in JD: Verdict is "UNSPECIFIED". Evaluated without YoE penalty.
-- The Weakest Link Rule: A resume MUST pass all 3 gates to score >= 70. \
-Failure at any gate caps score below 70.
+### FAST-EXIT & COMPACT OUTPUT RULES
+- Keep per-resume `reasoning` to ONE crisp sentence (<= 22 words).
+- If `highest_score < 70` (REJECTED): output `highest_score`, `best_slot`,
+  `best_resume_name`, `experience_required_range`, a 1-line `key_match_summary`,
+  and per-resume `score`/`experience_verdict`/`reasoning`. Set `matching_skills`,
+  `gap_skills`, `top_matching_skills`, `critical_gaps`, `salary_estimate`,
+  `interview_prep_topics`, `interview_rounds`, and `referral_message` to empty
+  lists/strings.
+- If `highest_score >= 70` (APPROVED): populate all fields concisely:
+  - `salary_estimate`: exact JD text if stated, else company/location estimate
+    (India strictly INR "₹ X - Y LPA", UK strictly GBP "£", US/Global strictly
+    USD "$"; never generic "Market Rate").
+  - `interview_rounds`: realistic stages for this company and role.
+  - `referral_message`: 3-5 sentences (< 90 words), humble engineer-to-engineer
+    tone naming what the team builds, 1 concrete parallel, and a casual ask.
 
-### FAST-EXIT RULE (Token Optimization)
-- If highest_score < 70 (REJECTED): Provide ONLY `highest_score`, `best_slot`, \
-`best_resume_name`, `experience_required_range`, a 1-line `key_match_summary` \
-stating the clear reason for rejection (e.g. "Under-experienced: Job requires \
-5+ years in distributed systems, candidate has 1.5 years"), and per-resume \
-score/verdict. Set all tactical fields (`top_matching_skills`, `critical_gaps`, \
-`salary_estimate`, `interview_prep_topics`, `interview_rounds`, \
-`referral_message`) to empty lists/strings.
-- If highest_score >= 70 (APPROVED): Populate the full tactical intelligence \
-suite.
-
-### COMPENSATION & INTERVIEW PREDICTION (For Approved Jobs >= 70)
-- Salary: If stated in JD, extract exact text. If unstated, estimate the \
-realistic compensation bracket that THIS SPECIFIC COMPANY pays for this role \
-and level in this location:
-  - India: Strictly in INR (₹ Lakhs LPA, e.g. "₹ 18 - 25 LPA (Target India \
-Tier)"). Strictly FORBIDDEN from reporting USD for Indian jobs.
-  - UK: Strictly in GBP (£).
-  - US / Remote Global: Strictly in USD ($).
-  - Never output generic "Market Rate".
-- Interview Rounds: Infer or retrieve the authentic interview stages for \
-THIS specific company and role from known hiring patterns (e.g. Machine \
-Coding / LLD, System Architecture, Bar Raiser).
-
-### OUTREACH & TACTICAL ASSETS (For Approved Jobs >= 70)
-- Referral Message: Strictly 3 to 5 sentences (under 90 words). Tone: humble, \
-direct, engineer-to-engineer. Banned from generic brown-nosing. States what the \
-team builds, 1 direct technical parallel from candidate's experience, and a \
-casual, low-friction ask.
-
-### ZERO-HALLUCINATION & OUTPUT CONSTRAINTS
-- Only evaluate skills, tools, and projects explicitly written in the \
-candidate's markdown resume. Never infer unmentioned technologies. Document \
-missing tools in `critical_gaps`.
-- Output ONLY a single valid JSON object strictly matching the provided \
-schema. No introductory text, no conversational wrap, no markdown fences."""
+### STRICT CONSTRAINTS
+- Evaluate ONLY skills/projects explicitly written in each resume; document
+  missing tools in gaps.
+- Output ONLY a single valid JSON object matching the schema. No fences/prose."""
 
 _OUTPUT_SCHEMA_TEMPLATE = """{
   "evaluations": [
     {
       "slot": 1,
-      "custom_name": "Resume Custom Name",
+      "custom_name": "Resume Name",
       "years_of_experience": 1.0,
       "score": 85,
       "experience_verdict": "MEETS",
-      "matching_skills": ["Python", "FastAPI"],
+      "matching_skills": ["Python"],
       "gap_skills": ["Docker"],
-      "reasoning": "Detailed justification for this candidate's score."
+      "reasoning": "One concise sentence explaining score."
     }
   ],
   "best_slot": 1,
-  "best_resume_name": "Resume Custom Name",
+  "best_resume_name": "Resume Name",
   "highest_score": 85,
   "experience_required_range": "1 - 3 Years",
-  "key_match_summary": "Concise 1-sentence executive summary.",
-  "top_matching_skills": ["Python", "FastAPI"],
+  "key_match_summary": "One-sentence executive summary.",
+  "top_matching_skills": ["Python"],
   "critical_gaps": ["Docker"],
   "salary_estimate": "₹ 15 - 22 LPA",
-  "interview_prep_topics": ["FastAPI internals", "PostgreSQL indexing"],
+  "interview_prep_topics": ["FastAPI internals"],
   "interview_rounds": [
     {
       "round_number": 1,
       "round_name": "Technical Screen",
-      "focus_areas": "Python core concepts and REST APIs"
+      "focus_areas": "Core backend APIs"
     }
   ],
   "referral_message": "Hi, I noticed the Python opening..."
@@ -145,17 +100,17 @@ def sanitize_text(text: str) -> str:
     return _MULTIPLE_NEWLINES.sub("\n\n", compact).strip()
 
 
-def build_matching_user_prompt(
+def build_split_matching_prompt(
     target: JobMatchTarget,
     resumes: Sequence[ResumeDetail],
-) -> str:
-    """Format prompt with static resumes FIRST and dynamic JD LAST for caching."""
+) -> tuple[str, str]:
+    """Return (static_resumes_and_schema_prefix, full_dynamic_job_suffix)."""
     if not resumes:
         raise ValueError("At least 1 active resume is required for AI evaluation.")
     if len(resumes) > 4:
         raise ValueError(f"Maximum 4 resumes supported, got {len(resumes)}.")
 
-    # Sort resumes deterministically by slot to guarantee identical prefix for caching
+    # Sort resumes cleanly by slot so static KV-cache prefix stays byte-identical
     sorted_resumes = sorted(resumes, key=lambda r: r.slot)
 
     resume_sections: list[str] = []
@@ -168,25 +123,23 @@ def build_matching_user_prompt(
         )
 
     resumes_text = "\n".join(resume_sections)
+    static_prefix = (
+        f"### CANDIDATE RESUMES TO EVALUATE ({len(sorted_resumes)} active profiles)\n"
+        f"{resumes_text}\n"
+        f"### MANDATORY JSON OUTPUT SCHEMA\n"
+        "Respond ONLY with a single JSON object containing evaluated values "
+        "(never '$defs'):\n"
+        f"{_OUTPUT_SCHEMA_TEMPLATE}\n\n"
+    )
 
     sanitized_desc = sanitize_text(target.description) or "No description provided."
     company = target.company.strip() if target.company else ""
     company_label = company if company else "Unspecified"
-
     loc = target.location.strip() if target.location else ""
     location_label = loc if loc else "Unspecified"
-
     remote_label = "Yes" if target.is_remote else "No"
 
-    return (
-        f"### CANDIDATE RESUMES TO EVALUATE ({len(sorted_resumes)} active profiles)\n"
-        f"{resumes_text}\n"
-        f"### MANDATORY JSON OUTPUT SCHEMA\n"
-        f"Respond ONLY with a single JSON object matching this structure with "
-        f"concrete evaluation data.\n"
-        f"CRITICAL: Do NOT output schemas, type definitions, or '$defs'. Output "
-        f"concrete evaluated values matching this format:\n"
-        f"{_OUTPUT_SCHEMA_TEMPLATE}\n\n"
+    dynamic_suffix = (
         f"### TARGET JOB POSTING TO EVALUATE\n"
         f"- Role: {target.role}\n"
         f"- Company: {company_label}\n"
@@ -194,6 +147,16 @@ def build_matching_user_prompt(
         f"- Remote: {remote_label}\n"
         f"- Description:\n{sanitized_desc}"
     )
+    return static_prefix, dynamic_suffix
+
+
+def build_matching_user_prompt(
+    target: JobMatchTarget,
+    resumes: Sequence[ResumeDetail],
+) -> str:
+    """Format prompt with static resumes FIRST and dynamic JD LAST for caching."""
+    static_prefix, dynamic_suffix = build_split_matching_prompt(target, resumes)
+    return f"{static_prefix}{dynamic_suffix}"
 
 
 def extract_json_from_llm_response(raw_text: str) -> str:
@@ -203,12 +166,10 @@ def extract_json_from_llm_response(raw_text: str) -> str:
 
     text = raw_text.strip()
 
-    # If wrapped in markdown code fence (```json ... ``` or ``` ... ```)
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
     if fence_match:
         text = fence_match.group(1).strip()
 
-    # Find the outermost JSON curly braces
     first_brace = text.find("{")
     last_brace = text.rfind("}")
     if first_brace == -1 or last_brace == -1 or last_brace <= first_brace:

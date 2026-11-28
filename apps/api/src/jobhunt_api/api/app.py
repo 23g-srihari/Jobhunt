@@ -49,6 +49,9 @@ from .routes import (
     candidate_profile as _candidate_profile_module,
 )
 from .routes import (
+    code_red as _code_red_module,
+)
+from .routes import (
     collection as _collection_module,
 )
 from .routes import (
@@ -119,6 +122,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(_resumes_module.router)
     app.include_router(_collection_module.router)
     app.include_router(_notifications_module.router)
+    app.include_router(_code_red_module.router)
     app.include_router(_hunt_logs_module.router)
     app.include_router(_logs_module.router)
     app.include_router(_matching_module.router)
@@ -260,6 +264,10 @@ def create_app(
         config=engine_cfg,
         log_emitter=_matching_log,
     )
+    if matching_batch_engine is None:
+        matching_engine.set_live_free_models_provider(
+            _matching_module.get_cached_free_model_ids
+        )
     active_orchestrator = orchestrator or MasterCollectionOrchestrator(
         OrchestratorComponents(
             repository=repo,

@@ -74,6 +74,16 @@ CREATE TABLE IF NOT EXISTS scheduler_state (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS scraper_alert_state (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    active INTEGER NOT NULL DEFAULT 0,
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    title TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    triggered_at TEXT,
+    acknowledged_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS resumes (
     slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 4),
     custom_name TEXT NOT NULL,
@@ -125,6 +135,16 @@ CREATE TABLE IF NOT EXISTS ai_approved_jobs (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ai_token_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    recorded_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_jobs_collected_at
     ON raw_job_hunt(collected_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_enrichment
@@ -143,6 +163,8 @@ CREATE INDEX IF NOT EXISTS idx_approved_created_at
     ON ai_approved_jobs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_approved_pipeline_stage
     ON ai_approved_jobs(pipeline_stage);
+CREATE INDEX IF NOT EXISTS idx_ai_token_usage_recorded_at
+    ON ai_token_usage(recorded_at DESC);
 """
 
 _OBSOLETE_PROFILE_COLS = (
@@ -214,6 +236,18 @@ def _migrate_columns_if_missing(conn: sqlite3.Connection) -> None:
         conn.execute(
             "UPDATE ai_approved_jobs SET pipeline_stage = 'APPLIED' "
             "WHERE is_applied = 1 AND pipeline_stage = 'TAILORED'"
+        )
+    token_cols = [
+        row[1] for row in conn.execute("PRAGMA table_info(ai_token_usage)").fetchall()
+    ]
+    if "cost_usd" not in token_cols:
+        conn.execute(
+            "ALTER TABLE ai_token_usage ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0.0"
+        )
+    if "cached_tokens" not in token_cols:
+        conn.execute(
+            "ALTER TABLE ai_token_usage ADD COLUMN cached_tokens "
+            "INTEGER NOT NULL DEFAULT 0"
         )
     _drop_obsolete_profile_columns(conn)
 

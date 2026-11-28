@@ -17,6 +17,12 @@ from .approved_jobs import (
     set_job_stage,
     upsert_approved_record,
 )
+from .code_red import (
+    CodeRedStatus,
+    activate_code_red_state,
+    clear_code_red_state,
+    fetch_code_red_status,
+)
 from .database import get_connection, init_database
 from .notifications import (
     NOTIFICATION_RETENTION_DAYS,
@@ -30,14 +36,23 @@ from .notifications import (
     set_all_notifications_read,
     set_notification_read,
 )
+from .token_usage import (
+    TokenUsageBreakdown,
+    TokenUsageEntry,
+    fetch_token_usage_breakdown,
+    insert_token_usage,
+)
 
 __all__ = [
     "NOTIFICATION_RETENTION_DAYS",
     "ApprovedJobFilter",
     "ApprovedJobRecord",
+    "CodeRedStatus",
     "JobHuntRepository",
     "NotificationInput",
     "NotificationRecord",
+    "TokenUsageBreakdown",
+    "TokenUsageEntry",
 ]
 
 
@@ -57,7 +72,6 @@ class JobHuntRepository:
         """Insert jobs into raw_job_hunt; preserve status on duplicate."""
         if not jobs:
             return 0
-
         query = """
         INSERT INTO raw_job_hunt (
             job_id, source, role, company, location, job_link,
@@ -99,29 +113,24 @@ class JobHuntRepository:
 
     def get_jobs(self, limit: int = 100) -> list[dict[str, object]]:
         """Retrieve recent discovered jobs ordered by collection timestamp."""
-        query = """
-        SELECT job_id, source, role, company, location, job_link,
-               direct_job_link, date_posted, description, enrichment_status,
-               enriched_at, is_remote, collected_at
-        FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?;
-        """
+        query = (
+            "SELECT job_id, source, role, company, location, job_link, "
+            "direct_job_link, date_posted, description, enrichment_status, "
+            "enriched_at, is_remote, collected_at "
+            "FROM raw_job_hunt ORDER BY collected_at DESC LIMIT ?;"
+        )
         with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, (limit,))
-            return [dict(row) for row in cursor.fetchall()]
+            return [dict(row) for row in conn.execute(query, (limit,)).fetchall()]
 
     def update_job_description(
-        self,
-        job_id: str,
-        description: str | None,
-        *,
-        status: str = "ENRICHED",
+        self, job_id: str, description: str | None, *, status: str = "ENRICHED"
     ) -> None:
         """Update job record with enriched description and status."""
-        query = """
-        UPDATE raw_job_hunt
-        SET description = ?, enrichment_status = ?, enriched_at = datetime('now')
-        WHERE job_id = ?;
-        """
+        query = (
+            "UPDATE raw_job_hunt "
+            "SET description = ?, enrichment_status = ?, enriched_at = datetime('now') "
+            "WHERE job_id = ?;"
+        )
         with get_connection(self._db_path) as conn:
             conn.execute(query, (description, status, job_id))
             conn.commit()
@@ -146,30 +155,25 @@ class JobHuntRepository:
     def get_recent_logs(self, limit: int = 100) -> list[dict[str, object]]:
         """Retrieve recent logs in reverse chronological order."""
         query = (
-            "SELECT id, timestamp, level, source, message FROM logs "
-            "ORDER BY id DESC LIMIT ?"
+            "SELECT id, timestamp, level, source, message "
+            "FROM logs ORDER BY id DESC LIMIT ?"
         )
         with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, (limit,))
-            return [dict(row) for row in cursor.fetchall()]
+            return [dict(row) for row in conn.execute(query, (limit,)).fetchall()]
 
     def purge_records_older_than(self, days: int = 20) -> tuple[int, int]:
         """Delete jobs/logs older than days and notifications older than 7 days."""
-        job_query = (
+        job_q = (
             "DELETE FROM raw_job_hunt "
             "WHERE julianday(collected_at) < julianday('now', ?)"
         )
-        log_query = "DELETE FROM logs WHERE julianday(timestamp) < julianday('now', ?)"
+        log_q = "DELETE FROM logs WHERE julianday(timestamp) < julianday('now', ?)"
         modifier = f"-{days} days"
-
         with get_connection(self._db_path) as conn:
-            job_cursor = conn.execute(job_query, (modifier,))
-            purged_jobs = job_cursor.rowcount
-            log_cursor = conn.execute(log_query, (modifier,))
-            purged_logs = log_cursor.rowcount
+            purged_jobs = conn.execute(job_q, (modifier,)).rowcount
+            purged_logs = conn.execute(log_q, (modifier,)).rowcount
             purge_expired_notifications_in_conn(conn, days=NOTIFICATION_RETENTION_DAYS)
             conn.commit()
-
         return purged_jobs, purged_logs
 
     def add_notification(self, entry: NotificationInput) -> NotificationRecord | None:
@@ -180,11 +184,7 @@ class JobHuntRepository:
         self, limit: int = 50
     ) -> tuple[list[NotificationRecord], int]:
         """Auto-purge expired notifications and return items plus unread count."""
-        return fetch_notifications(
-            self._db_path,
-            limit=limit,
-            retention_days=NOTIFICATION_RETENTION_DAYS,
-        )
+        return fetch_notifications(self._db_path, limit=limit)
 
     def mark_notification_read(self, notification_id: str) -> bool:
         """Mark one notification as read."""
@@ -202,42 +202,51 @@ class JobHuntRepository:
         """Delete all notifications."""
         return clear_all_notifications(self._db_path)
 
+    def get_code_red_status(self) -> CodeRedStatus:
+        """Return current Code Red scraper failure alert state."""
+        return fetch_code_red_status(self._db_path)
+
+    def trigger_code_red(
+        self, *, title: str, message: str, sources: tuple[str, ...] = ()
+    ) -> CodeRedStatus:
+        """Persist an active Code Red scraper failure alert."""
+        return activate_code_red_state(
+            self._db_path, title=title, message=message, sources=sources
+        )
+
+    def acknowledge_code_red(self) -> CodeRedStatus:
+        """Clear and acknowledge the active Code Red alert."""
+        return clear_code_red_state(self._db_path)
+
     def get_pending_description_jobs(
-        self,
-        limit: int | None = None,
+        self, limit: int | None = None
     ) -> list[dict[str, object]]:
         """Return jobs needing full description enrichment."""
-        base_query = """
-        SELECT job_id, source, role, company, location, job_link,
-               direct_job_link, date_posted, is_remote, collected_at
-        FROM raw_job_hunt WHERE enrichment_status = 'PENDING'
-        ORDER BY collected_at DESC
-        """
-        params: tuple[object, ...] = (limit,) if limit is not None else ()
-        query = f"{base_query} LIMIT ?;" if limit is not None else f"{base_query};"
-        with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, params)
-            return [dict(row) for row in cursor.fetchall()]
+        base_query = (
+            "SELECT job_id, source, role, company, location, job_link, "
+            "direct_job_link, date_posted, is_remote, collected_at "
+            "FROM raw_job_hunt WHERE enrichment_status = 'PENDING' "
+            "ORDER BY collected_at DESC"
+        )
+        return self._run_optional_limit_query(base_query, limit)
 
-    def get_pending_ai_jobs(
-        self,
-        limit: int | None = None,
-    ) -> list[dict[str, object]]:
+    def get_pending_ai_jobs(self, limit: int | None = None) -> list[dict[str, object]]:
         """Return enriched jobs awaiting AI evaluation with meaningful text."""
-        base_query = """
-        SELECT job_id, role, company, location, description, is_remote,
-               date_posted, collected_at
-        FROM raw_job_hunt
-        WHERE enrichment_status = 'ENRICHED'
-          AND ai_status = 'PENDING'
-          AND length(description) >= 50
-        ORDER BY collected_at DESC
-        """
+        base_query = (
+            "SELECT job_id, role, company, location, description, is_remote, "
+            "date_posted, collected_at FROM raw_job_hunt "
+            "WHERE enrichment_status = 'ENRICHED' AND ai_status = 'PENDING' "
+            "AND length(description) >= 50 ORDER BY collected_at DESC"
+        )
+        return self._run_optional_limit_query(base_query, limit)
+
+    def _run_optional_limit_query(
+        self, base_query: str, limit: int | None
+    ) -> list[dict[str, object]]:
         params: tuple[object, ...] = (limit,) if limit is not None else ()
         query = f"{base_query} LIMIT ?;" if limit is not None else f"{base_query};"
         with get_connection(self._db_path) as conn:
-            cursor = conn.execute(query, params)
-            return [dict(row) for row in cursor.fetchall()]
+            return [dict(row) for row in conn.execute(query, params).fetchall()]
 
     def save_ai_evaluation_result(
         self,
@@ -254,11 +263,8 @@ class JobHuntRepository:
             score = approved_record.score if approved_record else ai_score
             remark = approved_record.rationale if approved_record else ai_remark
             conn.execute(
-                """
-                UPDATE raw_job_hunt
-                SET ai_status = ?, ai_score = ?, ai_remark = ?, ai_evaluated_at = ?
-                WHERE job_id = ?;
-                """,
+                "UPDATE raw_job_hunt SET ai_status = ?, ai_score = ?, ai_remark = ?, "
+                "ai_evaluated_at = ? WHERE job_id = ?;",
                 (ai_status, score, remark, now_iso, job_id),
             )
             if ai_status == "APPROVED" and approved_record is not None:
@@ -297,9 +303,7 @@ class JobHuntRepository:
     ) -> int:
         """Count approved jobs matching filter criteria."""
         filters = ApprovedJobFilter(
-            applied_only=applied_only,
-            min_score=min_score,
-            matched_slot=matched_slot,
+            applied_only=applied_only, min_score=min_score, matched_slot=matched_slot
         )
         return count_filtered_approved_jobs(self._db_path, filters)
 
@@ -326,3 +330,21 @@ class JobHuntRepository:
     def update_job_notes(self, job_id: str, notes: str) -> bool:
         """Persist user notes for an approved job."""
         return set_job_notes(self._db_path, job_id, notes)
+
+    def record_token_usage(
+        self,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float = 0.0,
+        cached_tokens: int = 0,
+    ) -> None:
+        """Record one OpenRouter evaluation's tokens, cache hits, and USD cost."""
+        entry = TokenUsageEntry(
+            model, input_tokens, output_tokens, cost_usd, cached_tokens
+        )
+        insert_token_usage(self._db_path, entry)
+
+    def get_token_usage(self) -> TokenUsageBreakdown:
+        """Return daily, monthly, yearly, and all-time AI token counts."""
+        return fetch_token_usage_breakdown(self._db_path)

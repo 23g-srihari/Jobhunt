@@ -16,15 +16,12 @@ from ..runners import EnrichmentRunReport, JobDescriptionEnricher
 from ..scheduler import BoundedCollectionScheduler, SchedulerAction
 from ..storage import JobHuntRepository, NotificationInput
 from .bootstrap import PIPELINE_PRECONDITION_ERRORS
-from .models import (
-    BlackoutBlockedError,
-    CrawlRunOutcome,
-    SchedulerControlResponse,
-)
+from .models import BlackoutBlockedError, CrawlRunOutcome, SchedulerControlResponse
 from .notifier import (
     collect_quarantined_sources,
+    notify_failed_scraper_units,
     notify_newly_quarantined,
-    push_notification,
+    notify_sweep_scraper_error,
 )
 from .validators import (
     build_crawl_outcome,
@@ -97,20 +94,14 @@ async def execute_planned_sweep(
     """Run one planned collection sweep with purge, planning, and persistence."""
     purged_jobs, purged_logs = deps.repo.purge_records_older_than(days=20)
     if purged_jobs > 0 or purged_logs > 0:
-        deps.emit(
-            "INFO",
-            "STORAGE",
-            f"Purged {purged_jobs} jobs and {purged_logs} logs older than 20 days.",
-        )
+        msg = f"Purged {purged_jobs} jobs and {purged_logs} logs older than 20 days."
+        deps.emit("INFO", "STORAGE", msg)
     planner = CollectionPlanner(deps.state_store, clock=deps.clock)
     planner.synchronize_retirements(profiles)
     plan = planner.plan(profiles)
     quarantined_before = collect_quarantined_sources(deps.state_store.list_states())
-    deps.emit(
-        "INFO",
-        "ORCHESTRATOR",
-        format_sweep_start_message(run_id, len(profiles), plan, results_wanted),
-    )
+    start_msg = format_sweep_start_message(run_id, len(profiles), plan, results_wanted)
+    deps.emit("INFO", "ORCHESTRATOR", start_msg)
     was_bootstrap = any(u.mode == CollectionMode.BOOTSTRAP for u in plan.units)
     service = PlannedCollectionService(
         collectors=deps.collectors,
@@ -125,6 +116,7 @@ async def execute_planned_sweep(
         results_wanted=results_wanted,
         should_stop=deps.should_halt,
     )
+    notify_failed_scraper_units(deps.repo, deps.broadcaster, result.unit_outcomes)
     notify_newly_quarantined(
         deps.repo,
         deps.broadcaster,
@@ -178,16 +170,7 @@ async def run_guarded_sweep(
     except Exception as exc:
         err = format_diagnostic_error(exc)
         deps.emit("ERROR", "ORCHESTRATOR", f"Sweep {run_id} failed: {err}")
-        push_notification(
-            deps.repo,
-            deps.broadcaster,
-            NotificationInput(
-                title="Collection Sweep Error",
-                message=f"Sweep {run_id} failed: {err}",
-                notif_type="error",
-                action_route="/hunt-logs",
-            ),
-        )
+        notify_sweep_scraper_error(deps.repo, deps.broadcaster, run_id, err)
         raise
 
 
@@ -196,11 +179,17 @@ async def execute_enrichment_stage(
     *,
     limit: int | None,
     stop_check: Callable[[], bool] | None,
+    on_error: Callable[[str], None] | None = None,
 ) -> EnrichmentRunReport:
     """Execute job description enrichment on a worker thread cleanly."""
-    return await asyncio.to_thread(
-        enricher.enrich_pending_jobs, limit=limit, should_stop=stop_check
-    )
+    try:
+        return await asyncio.to_thread(
+            enricher.enrich_pending_jobs, limit=limit, should_stop=stop_check
+        )
+    except Exception as exc:
+        if on_error is not None:
+            on_error(format_diagnostic_error(exc))
+        raise
 
 
 async def execute_matching_stage(
