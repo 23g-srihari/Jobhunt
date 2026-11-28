@@ -4,11 +4,14 @@ import SystemUpdateAltIcon from '@mui/icons-material/SystemUpdateAlt';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive';
+import StopCircleOutlinedIcon from '@mui/icons-material/StopCircleOutlined';
 import {
   collectionService,
   PatchUpgradeResponse,
   SourcesQuarantineStatusResponse,
 } from '@/services/collectionService';
+import { useNotifications } from '@/context/NotificationContext';
 import {
   SettingCard,
   StatusBadge,
@@ -53,6 +56,12 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
     severity: 'success' | 'error';
     text: string;
   } | null>(null);
+  const {
+    codeRed,
+    isCodeRedSubmitting,
+    triggerTestCodeRed,
+    stopAndAcknowledgeCodeRed,
+  } = useNotifications();
 
   const loadSourcesStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -118,6 +127,7 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
       : 'OFFLINE';
   const isHealthy = Boolean(statusData) && quarantinedCount === 0 && !statusError;
   const busy = upgrading || verifying;
+  const showCodeRedButton = codeRed.active || import.meta.env.DEV;
 
   return (
     <SettingCard>
@@ -281,45 +291,96 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
         </Alert>
       )}
 
-      {/* Minimal Action Row */}
-      <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 1.25 }}>
-        <Button
-          size="small"
-          variant="outlined"
-          onClick={() => handleAction(true)}
-          disabled={busy}
-          sx={{
-            fontFamily: "'JetBrains Mono', monospace",
-            fontSize: '0.72rem',
-            fontWeight: 700,
-            px: 2,
-            py: 0.7,
-            borderColor: 'rgba(255, 255, 255, 0.15)',
-            color: TEXT,
-            '&:hover': { borderColor: ACCENT, backgroundColor: 'rgba(255, 77, 0, 0.06)' },
-          }}
-        >
-          {verifying ? 'VERIFYING...' : 'VERIFY'}
-        </Button>
+      {/* Action Row */}
+      <Box
+        sx={{
+          display: 'flex',
+          justifyContent: showCodeRedButton ? 'space-between' : 'flex-end',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 1.25,
+        }}
+      >
+        {showCodeRedButton && (
+          <Button
+            size="small"
+            variant={codeRed.active ? 'contained' : 'outlined'}
+            startIcon={
+              codeRed.active ? (
+                <StopCircleOutlinedIcon sx={{ fontSize: 15 }} />
+              ) : (
+                <NotificationsActiveIcon sx={{ fontSize: 15 }} />
+              )
+            }
+            onClick={() =>
+              void (codeRed.active ? stopAndAcknowledgeCodeRed() : triggerTestCodeRed())
+            }
+            disabled={isCodeRedSubmitting}
+            sx={{
+              fontFamily: "'JetBrains Mono', monospace",
+              fontSize: '0.7rem',
+              fontWeight: 800,
+              px: 1.75,
+              py: 0.65,
+              ...(codeRed.active
+                ? {
+                    backgroundColor: '#EF4444',
+                    color: '#FFFFFF',
+                    '&:hover': { backgroundColor: '#DC2626' },
+                  }
+                : {
+                    borderColor: 'rgba(239, 68, 68, 0.45)',
+                    color: '#FCA5A5',
+                    '&:hover': {
+                      borderColor: '#EF4444',
+                      backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                    },
+                  }),
+            }}
+          >
+            {codeRed.active ? 'STOP CODE RED' : 'START CODE RED'}
+          </Button>
+        )}
 
-        <Button
-          size="small"
-          variant="contained"
-          onClick={() => handleAction(false)}
-          disabled={busy}
-          sx={{
-            fontFamily: "'JetBrains Mono', monospace",
-            fontSize: '0.72rem',
-            fontWeight: 800,
-            px: 2.25,
-            py: 0.7,
-            backgroundColor: ACCENT,
-            color: '#fff',
-            '&:hover': { backgroundColor: '#e04300' },
-          }}
-        >
-          {upgrading ? 'UPDATING...' : 'UPDATE'}
-        </Button>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={() => handleAction(true)}
+            disabled={busy}
+            sx={{
+              fontFamily: "'JetBrains Mono', monospace",
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              px: 2,
+              py: 0.7,
+              borderColor: 'rgba(255, 255, 255, 0.15)',
+              color: TEXT,
+              '&:hover': { borderColor: ACCENT, backgroundColor: 'rgba(255, 77, 0, 0.06)' },
+            }}
+          >
+            {verifying ? 'VERIFYING...' : 'VERIFY'}
+          </Button>
+
+          <Button
+            size="small"
+            variant="contained"
+            onClick={() => handleAction(false)}
+            disabled={busy}
+            sx={{
+              fontFamily: "'JetBrains Mono', monospace",
+              fontSize: '0.72rem',
+              fontWeight: 800,
+              px: 2.25,
+              py: 0.7,
+              backgroundColor: ACCENT,
+              color: '#fff',
+              '&:hover': { backgroundColor: '#e04300' },
+            }}
+          >
+            {upgrading ? 'UPDATING...' : 'UPDATE'}
+          </Button>
+        </Box>
       </Box>
     </SettingCard>
   );

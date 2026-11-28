@@ -1,16 +1,15 @@
 """API endpoints for AI Job Matching and OpenRouter configuration."""
 
-import contextlib
 import time
 from http import HTTPStatus
-from typing import Annotated
+from typing import Annotated, cast
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from ...modules.collection.observability import LogEvent
 from ...modules.collection.orchestrator.validators import format_diagnostic_error
 from ...modules.collection.storage.repository import JobHuntRepository
+from ...modules.matching import rank_free_model_ids
 from ...modules.matching.adapters.openrouter import OpenRouterEvaluator
 from ...modules.matching.service import JobMatchingBatchEngine
 from ...modules.matching.settings import (
@@ -30,6 +29,7 @@ from ..schemas.matching import (
 )
 from .approved_jobs import router as approved_jobs_router
 from .logs import BroadcasterDep
+from .matching_usage import apply_settings_side_effects, emit_matching_log
 from .matching_usage import router as matching_usage_router
 
 router = APIRouter(prefix="/api/matching", tags=["matching"])
@@ -40,33 +40,32 @@ _cached_models: tuple[float, list[OpenRouterModelInfo]] = (0.0, [])
 _MODELS_CACHE_TTL = 3600.0
 
 
-def get_cached_free_model_ids() -> list[str]:
-    """Return cached live free OpenRouter model IDs when catalog is warm."""
-    return [m.id for m in _cached_models[1] if m.is_free]
+async def get_live_free_model_ids() -> list[str]:
+    """Return cached or freshly fetched OpenRouter :free IDs ranked by quality."""
+    models = await list_openrouter_models(refresh=False)
+    return list(
+        rank_free_model_ids([(m.id, m.context_length) for m in models if m.is_free])
+    )
 
 
 def get_settings_manager(request: Request) -> MatchingSettingsManager:
     """Extract the matching settings manager from application state."""
-    manager: MatchingSettingsManager = request.app.state.matching_settings_manager
-    return manager
+    return cast(MatchingSettingsManager, request.app.state.matching_settings_manager)
 
 
 def get_matching_engine(request: Request) -> JobMatchingBatchEngine:
     """Extract the AI matching batch engine from application state."""
-    engine: JobMatchingBatchEngine = request.app.state.matching_batch_engine
-    return engine
+    return cast(JobMatchingBatchEngine, request.app.state.matching_batch_engine)
 
 
 def get_resume_manager(request: Request) -> ResumeStorageManager:
     """Extract the resume manager from application state."""
-    manager: ResumeStorageManager = request.app.state.resume_manager
-    return manager
+    return cast(ResumeStorageManager, request.app.state.resume_manager)
 
 
 def get_repository(request: Request) -> JobHuntRepository:
     """Extract the SQLite repository from application state."""
-    repo: JobHuntRepository = request.app.state.repository
-    return repo
+    return cast(JobHuntRepository, request.app.state.repository)
 
 
 SettingsDep = Annotated[MatchingSettingsManager, Depends(get_settings_manager)]
@@ -75,16 +74,13 @@ ResumeDep = Annotated[ResumeStorageManager, Depends(get_resume_manager)]
 RepoDep = Annotated[JobHuntRepository, Depends(get_repository)]
 
 
-def _emit_matching_route_log(
-    repo: JobHuntRepository,
-    broadcaster: BroadcasterDep,
-    level: str,
-    message: str,
-) -> None:
-    with contextlib.suppress(Exception):
-        broadcaster.publish(LogEvent(level=level, source="AI_MATCHER", message=message))
-    with contextlib.suppress(Exception):
-        repo.save_log(level=level, source="AI_MATCHER", message=message)
+def _is_model_missing_from_catalog(selected_model: str, engine: EngineDep) -> bool:
+    guard = getattr(engine, "spend_guard", None)
+    if bool(guard and guard.is_free_only_locked()):
+        return False
+    return bool(
+        _cached_models[1] and not any(m.id == selected_model for m in _cached_models[1])
+    )
 
 
 @router.get("/settings", response_model=MatchingSettingsPublic)
@@ -98,16 +94,8 @@ def get_matching_settings(manager: SettingsDep) -> MatchingSettingsPublic:
     is_avail = True
     if _cached_models[1]:
         is_avail = any(m.id == settings.selected_model for m in _cached_models[1])
-    return MatchingSettingsPublic(
-        masked_api_key=masked,
-        has_api_key=bool(settings.openrouter_api_key),
-        selected_model=settings.selected_model,
-        fallback_model=settings.fallback_model,
-        hybrid_mode_enabled=settings.hybrid_mode_enabled,
-        concurrency=settings.concurrency,
-        match_threshold=settings.match_threshold,
-        updated_at=settings.updated_at,
-        is_model_available=is_avail,
+    return manager.get_public_settings().model_copy(
+        update={"masked_api_key": masked, "is_model_available": is_avail}
     )
 
 
@@ -125,26 +113,20 @@ def update_matching_settings(
             status_code=HTTPStatus.CONFLICT,
             detail="Cannot update settings while an AI matching sweep is in progress.",
         )
+    manager.set_spend_reader(lambda: float(repo.get_token_usage().all_time.cost_usd))
+    prev = manager.get_settings()
     try:
         updated = manager.update_settings(update)
     except ValueError as exc:
-        _emit_matching_route_log(
-            repo,
-            broadcaster,
-            "WARNING",
-            f"Rejected AI matching settings update: {exc}",
+        emit_matching_log(
+            repo, broadcaster, "WARNING", f"Rejected AI matching settings update: {exc}"
         )
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST, detail=str(exc)
         ) from exc
-    _emit_matching_route_log(
-        repo,
-        broadcaster,
-        "INFO",
-        f"Updated AI matching settings (model={updated.selected_model}, "
-        f"hybrid={updated.hybrid_mode_enabled}, "
-        f"threshold={updated.match_threshold}%, concurrency={updated.concurrency}).",
-    )
+    curr = manager.get_settings()
+    guard = getattr(engine, "spend_guard", None)
+    apply_settings_side_effects(repo, broadcaster, guard, (prev, curr, updated))
     return get_matching_settings(manager)
 
 
@@ -159,26 +141,25 @@ async def test_openrouter_connection(
     key_to_test = payload.api_key or manager.get_settings().openrouter_api_key
     if not key_to_test:
         msg = "No OpenRouter API key provided or currently saved."
-        _emit_matching_route_log(
+        emit_matching_log(
             repo, broadcaster, "WARNING", f"OpenRouter connection test: {msg}"
         )
         return ConnectionTestResponse(status="ERROR", valid=False, message=msg)
     evaluator = OpenRouterEvaluator(api_key=key_to_test)
     valid, message = await evaluator.test_connection()
-    _emit_matching_route_log(
+    emit_matching_log(
         repo,
         broadcaster,
         "INFO" if valid else "WARNING",
         f"OpenRouter connection test: {message}",
     )
-    status_str = "SUCCESS" if valid else "ERROR"
-    return ConnectionTestResponse(status=status_str, valid=valid, message=message)
+    return ConnectionTestResponse(
+        status="SUCCESS" if valid else "ERROR", valid=valid, message=message
+    )
 
 
 @router.get("/models", response_model=list[OpenRouterModelInfo])
-async def list_openrouter_models(
-    refresh: bool = False,
-) -> list[OpenRouterModelInfo]:
+async def list_openrouter_models(refresh: bool = False) -> list[OpenRouterModelInfo]:
     """Return cached or freshly fetched OpenRouter text models."""
     global _cached_models
     now = time.monotonic()
@@ -193,13 +174,11 @@ async def list_openrouter_models(
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get("https://openrouter.ai/api/v1/models")
             if resp.status_code == HTTPStatus.OK:
-                raw_data = resp.json().get("data", [])
-                models = parse_openrouter_models(raw_data)
+                models = parse_openrouter_models(resp.json().get("data", []))
                 _cached_models = (now, models)
                 return models
     except Exception:
         pass
-
     return _cached_models[1] if _cached_models[1] else []
 
 
@@ -220,32 +199,31 @@ async def run_matching_batch(
         )
     if not resumes.get_all_resumes():
         detail = "Cannot start matching: upload at least 1 valid resume first."
-        _emit_matching_route_log(repo, broadcaster, "WARNING", detail)
+        emit_matching_log(repo, broadcaster, "WARNING", detail)
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=detail)
     if not manager.get_settings().openrouter_api_key:
         detail = "Cannot start matching: OpenRouter API key not configured."
-        _emit_matching_route_log(repo, broadcaster, "WARNING", detail)
+        emit_matching_log(repo, broadcaster, "WARNING", detail)
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=detail)
     selected_model = manager.get_settings().selected_model
-    if _cached_models[1] and not any(m.id == selected_model for m in _cached_models[1]):
+    if _is_model_missing_from_catalog(selected_model, engine):
         detail = (
             f"Cannot start matching: model '{selected_model}' is no longer "
             "available on OpenRouter. Please select an active model in Settings."
         )
-        _emit_matching_route_log(repo, broadcaster, "WARNING", detail)
+        emit_matching_log(repo, broadcaster, "WARNING", detail)
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=detail)
 
     try:
         report = await engine.run_batch(limit=limit)
     except Exception as exc:
         err = f"Manual AI matching batch failed: {format_diagnostic_error(exc)}"
-        _emit_matching_route_log(repo, broadcaster, "ERROR", err)
+        emit_matching_log(repo, broadcaster, "ERROR", err)
         raise HTTPException(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            detail=err,
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail=err
         ) from exc
     if report.total_processed == 0 and not engine._stop_requested:
-        _emit_matching_route_log(
+        emit_matching_log(
             repo,
             broadcaster,
             "INFO",
@@ -277,8 +255,7 @@ def stop_matching_batch(engine: EngineDep) -> dict[str, str]:
 
 @router.get("/telemetry", response_model=MatchingTelemetryResponse)
 def get_matching_telemetry(
-    manager: SettingsDep,
-    repo: RepoDep,
+    manager: SettingsDep, repo: RepoDep
 ) -> MatchingTelemetryResponse:
     """Return aggregate raw job count and approved pipeline telemetry."""
     threshold = manager.get_settings().match_threshold
@@ -299,35 +276,26 @@ def get_matching_telemetry(
 
 @router.get("/status", response_model=MatchingStatusResponse)
 def get_matching_status(
-    engine: EngineDep,
-    manager: SettingsDep,
-    resumes: ResumeDep,
-    repo: RepoDep,
+    engine: EngineDep, manager: SettingsDep, resumes: ResumeDep, repo: RepoDep
 ) -> MatchingStatusResponse:
     """Return matching engine readiness and pending job count."""
     missing: list[str] = []
-    has_resumes = bool(resumes.get_all_resumes())
-    has_key = bool(manager.get_settings().openrouter_api_key)
-    pending_count = len(repo.get_pending_ai_jobs())
-    selected_model = manager.get_settings().selected_model
-
-    if not has_resumes:
+    if not resumes.get_all_resumes():
         missing.append("At least 1 markdown resume is required.")
-    if not has_key:
+    if not manager.get_settings().openrouter_api_key:
         missing.append("OpenRouter API key is not configured.")
-    if _cached_models[1] and not any(m.id == selected_model for m in _cached_models[1]):
+    selected_model = manager.get_settings().selected_model
+    if _is_model_missing_from_catalog(selected_model, engine):
         missing.append(
             f"Selected model '{selected_model}' is no longer available on OpenRouter. "
             "Please select an active model in Settings."
         )
+    pending_count = len(repo.get_pending_ai_jobs())
     if pending_count == 0:
         missing.append("No pending jobs with enriched descriptions found.")
-
-    can_run = len(missing) == 0 and not engine.is_running
-
     return MatchingStatusResponse(
         is_running=engine.is_running,
         pending_jobs_count=pending_count,
-        can_run=can_run,
+        can_run=len(missing) == 0 and not engine.is_running,
         missing_requirements=missing,
     )

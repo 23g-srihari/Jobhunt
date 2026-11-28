@@ -6,8 +6,14 @@ export interface MatchingSettings {
   has_api_key: boolean;
   selected_model: string;
   fallback_model: string;
+  hybrid_mode_enabled?: boolean;
+  manual_free_only?: boolean;
+  paid_spend_cap_usd?: number;
   concurrency: number;
   match_threshold: number;
+  spend_baseline_usd?: number;
+  remote_spend_baseline_usd?: number;
+  budget_unlocked_at?: string | null;
   updated_at: string;
   is_model_available?: boolean;
 }
@@ -17,6 +23,9 @@ export interface MatchingSettingsUpdatePayload {
   clear_api_key?: boolean;
   selected_model?: string;
   fallback_model?: string;
+  hybrid_mode_enabled?: boolean;
+  manual_free_only?: boolean;
+  paid_spend_cap_usd?: number;
   concurrency?: number;
   match_threshold?: number;
 }
@@ -36,6 +45,67 @@ export interface OpenRouterModelItem {
   completion_price_per_m: number;
   supports_caching: boolean;
   is_free: boolean;
+}
+
+export interface ModelUsageItem {
+  model: string;
+  is_free: boolean;
+  input_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  requests: number;
+  cost_usd: number;
+}
+
+export interface TokenUsagePeriod {
+  input_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  requests: number;
+  cost_usd: number;
+  by_model: ModelUsageItem[];
+}
+
+export interface OpenRouterCreditUsage {
+  usage_usd: number;
+  usage_daily_usd: number;
+  usage_weekly_usd: number;
+  usage_monthly_usd: number;
+  limit_usd?: number | null;
+  limit_remaining_usd?: number | null;
+  limit_reset?: string | null;
+  account_balance_usd?: number | null;
+  total_credits_usd?: number | null;
+  free_requests_used?: number | null;
+  free_requests_limit?: number | null;
+  free_requests_remaining?: number | null;
+  is_free_tier: boolean;
+  label?: string | null;
+}
+
+export interface MatchingTokenUsageResponse {
+  daily: TokenUsagePeriod;
+  monthly: TokenUsagePeriod;
+  yearly: TokenUsagePeriod;
+  all_time: TokenUsagePeriod;
+  selected_model?: string;
+  hybrid_mode_enabled?: boolean;
+  paid_spend_cap_usd?: number;
+  lifetime_spend_usd?: number;
+  cycle_spend_usd?: number;
+  cycle_remaining_usd?: number;
+  spend_baseline_usd?: number;
+  budget_unlocked_at?: string | null;
+  free_only_locked?: boolean;
+  spend_cap_locked?: boolean;
+  manual_free_only?: boolean;
+  last_model?: string | null;
+  last_recorded_at?: string | null;
+  synced_at?: string | null;
+  has_api_key: boolean;
+  openrouter_credits?: OpenRouterCreditUsage | null;
 }
 
 export interface ApprovedJobSummaryItem {
@@ -233,6 +303,23 @@ export const matchingService = {
 
   async getTelemetry(): Promise<MatchingTelemetryResponse> {
     return apiRequest<MatchingTelemetryResponse>('/matching/telemetry');
+  },
+
+  async getTokenUsage(): Promise<MatchingTokenUsageResponse> {
+    return apiRequest<MatchingTokenUsageResponse>('/matching/usage');
+  },
+
+  async unlockBudgetCycle(): Promise<MatchingTokenUsageResponse> {
+    return apiRequest<MatchingTokenUsageResponse>('/matching/usage/unlock-budget', {
+      method: 'POST',
+    });
+  },
+
+  async toggleManualFreeOnly(manualFreeOnly: boolean): Promise<MatchingTokenUsageResponse> {
+    return apiRequest<MatchingTokenUsageResponse>('/matching/usage/free-only', {
+      method: 'POST',
+      body: JSON.stringify({ manual_free_only: manualFreeOnly }),
+    });
   },
 
   async getApprovedJobs(params: {

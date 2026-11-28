@@ -44,6 +44,7 @@ export default function TopBar({
   const {
     notifications,
     unreadCount,
+    codeRed,
     markAsRead,
     markAllRead,
     deleteNotification,
@@ -69,10 +70,13 @@ export default function TopBar({
       position="fixed"
       sx={{
         height: TOPBAR_HEIGHT,
-        backgroundColor: 'rgba(5, 5, 5, 0.85)',
+        backgroundColor: codeRed.active ? 'rgba(42, 6, 6, 0.94)' : 'rgba(5, 5, 5, 0.85)',
         backdropFilter: 'blur(16px)',
-        borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
-        boxShadow: 'none',
+        borderBottom: codeRed.active
+          ? '1px solid rgba(239, 68, 68, 0.65)'
+          : '1px solid rgba(255, 255, 255, 0.06)',
+        boxShadow: codeRed.active ? '0 0 24px rgba(239, 68, 68, 0.35)' : 'none',
+        transition: 'background-color 0.25s, border-color 0.25s',
         zIndex: (theme) => theme.zIndex.drawer + 1,
       }}
     >
@@ -99,7 +103,9 @@ export default function TopBar({
               fontWeight: 800,
               fontSize: '1.25rem',
               letterSpacing: '0.05em',
-              background: 'linear-gradient(135deg, #FF4D00 0%, #FF7A00 100%)',
+              background: codeRed.active
+                ? 'linear-gradient(135deg, #EF4444 0%, #FCA5A5 100%)'
+                : 'linear-gradient(135deg, #FF4D00 0%, #FF7A00 100%)',
               WebkitBackgroundClip: 'text',
               WebkitTextFillColor: 'transparent',
               display: 'flex',
@@ -118,22 +124,33 @@ export default function TopBar({
               px: 1,
               py: 0.25,
               borderRadius: 1,
-              backgroundColor: 'rgba(34, 197, 94, 0.08)',
-              border: '1px solid rgba(34, 197, 94, 0.2)',
+              backgroundColor: codeRed.active
+                ? 'rgba(239, 68, 68, 0.2)'
+                : 'rgba(34, 197, 94, 0.08)',
+              border: codeRed.active
+                ? '1px solid rgba(239, 68, 68, 0.65)'
+                : '1px solid rgba(34, 197, 94, 0.2)',
+              animation: codeRed.active ? 'codeRedBadgeBlink 0.9s infinite ease-in-out' : 'none',
+              '@keyframes codeRedBadgeBlink': {
+                '0%, 100%': { opacity: 1 },
+                '50%': { opacity: 0.35 },
+              },
             }}
           >
-            <FiberManualRecordIcon sx={{ fontSize: 8, color: '#22C55E' }} />
+            <FiberManualRecordIcon
+              sx={{ fontSize: 8, color: codeRed.active ? '#EF4444' : '#22C55E' }}
+            />
             <Typography
               variant="caption"
               sx={{
-                color: '#22C55E',
+                color: codeRed.active ? '#FCA5A5' : '#22C55E',
                 fontWeight: 700,
                 fontSize: '0.65rem',
                 letterSpacing: '0.08em',
                 fontFamily: "'JetBrains Mono', monospace",
               }}
             >
-              ACTIVE
+              {codeRed.active ? 'CODE RED' : 'ACTIVE'}
             </Typography>
           </Box>
         </Box>

@@ -81,7 +81,8 @@ export default function BlockCard({
         sx={{
           display: 'flex',
           alignItems: 'center',
-          gap: 1.5,
+          flexWrap: 'wrap',
+          gap: 1.25,
           p: 2,
           cursor: 'pointer',
           borderBottom: expanded ? `1px solid ${BORDER}` : 'none',
@@ -102,7 +103,7 @@ export default function BlockCard({
         >
           {icon}
         </Box>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flex: 1 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, flex: 1, minWidth: 180 }}>
           <Typography
             className="block-title"
             sx={{
@@ -121,7 +122,7 @@ export default function BlockCard({
         {action && (
           <Box
             onClick={(e) => e.stopPropagation()}
-            sx={{ display: 'flex', alignItems: 'center' }}
+            sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}
           >
             {action}
           </Box>

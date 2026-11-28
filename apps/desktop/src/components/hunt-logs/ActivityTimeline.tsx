@@ -85,6 +85,24 @@ function formatLogTime(raw: string): string {
   return parsed.format('HH:mm:ss.SSS');
 }
 
+function parseAiLogBadges(message: string): {
+  text: string;
+  model: string | null;
+  cacheLabel: string | null;
+} {
+  const match = message.match(/\s*\[model=([^,\]]+)(?:,\s*cache=([^\]]+))?\]\.?$/);
+  if (!match) {
+    return { text: message, model: null, cacheLabel: null };
+  }
+  const stripped = message.slice(0, match.index ?? message.length).trimEnd();
+  const suffix = message.endsWith('.') ? '.' : '';
+  return {
+    text: `${stripped}${suffix}`,
+    model: match[1]?.trim() || null,
+    cacheLabel: match[2]?.trim() || null,
+  };
+}
+
 export function formatCopyLine(item: HuntActivityItem): string {
   const ist = dayjs(item.timestamp).isValid()
     ? dayjs(item.timestamp).format('YYYY-MM-DD HH:mm:ss.SSS [IST]')
@@ -434,6 +452,10 @@ export function ActivityTimeline({
             const isFresh = freshIds.has(item.id);
             const srcColor = SOURCE_COLOR[item.source.toUpperCase()] || '#9CA3AF';
             const upperLevel = item.level.toUpperCase();
+            const aiMeta =
+              item.source.toUpperCase() === 'AI_MATCHER'
+                ? parseAiLogBadges(item.message)
+                : null;
 
             return (
               <Box
@@ -514,22 +536,69 @@ export function ActivityTimeline({
                     {item.source.toUpperCase()}
                   </Typography>
 
-                  <Typography
-                    component="span"
-                    noWrap={!isExpanded}
-                    sx={{
-                      fontFamily: "'JetBrains Mono', monospace",
-                      fontSize: '0.73rem',
-                      color:
-                        upperLevel === 'ERROR'
-                          ? '#FCA5A5'
-                          : upperLevel === 'WARNING' || upperLevel === 'WARN'
-                            ? '#FDE68A'
-                            : '#D4D4D8',
-                    }}
-                  >
-                    {item.message}
-                  </Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0, overflow: 'hidden' }}>
+                    <Typography
+                      component="span"
+                      noWrap={!isExpanded}
+                      sx={{
+                        fontFamily: "'JetBrains Mono', monospace",
+                        fontSize: '0.73rem',
+                        color:
+                          upperLevel === 'ERROR'
+                            ? '#FCA5A5'
+                            : upperLevel === 'WARNING' || upperLevel === 'WARN'
+                              ? '#FDE68A'
+                              : '#D4D4D8',
+                      }}
+                    >
+                      {aiMeta ? aiMeta.text : item.message}
+                    </Typography>
+                    {aiMeta?.model && (
+                      <Typography
+                        component="span"
+                        sx={{
+                          flexShrink: 0,
+                          fontFamily: "'JetBrains Mono', monospace",
+                          fontSize: '0.58rem',
+                          fontWeight: 700,
+                          px: 0.65,
+                          py: 0.12,
+                          borderRadius: 0.5,
+                          color: aiMeta.model.endsWith(':free') || aiMeta.model === 'openrouter/free' ? '#22C55E' : '#38BDF8',
+                          bgcolor:
+                            aiMeta.model.endsWith(':free') || aiMeta.model === 'openrouter/free'
+                              ? 'rgba(34, 197, 94, 0.12)'
+                              : 'rgba(56, 189, 248, 0.12)',
+                          border: `1px solid ${
+                            aiMeta.model.endsWith(':free') || aiMeta.model === 'openrouter/free'
+                              ? 'rgba(34, 197, 94, 0.28)'
+                              : 'rgba(56, 189, 248, 0.28)'
+                          }`,
+                        }}
+                      >
+                        {aiMeta.model}
+                      </Typography>
+                    )}
+                    {aiMeta?.cacheLabel && (
+                      <Typography
+                        component="span"
+                        sx={{
+                          flexShrink: 0,
+                          fontFamily: "'JetBrains Mono', monospace",
+                          fontSize: '0.58rem',
+                          fontWeight: 700,
+                          px: 0.65,
+                          py: 0.12,
+                          borderRadius: 0.5,
+                          color: '#2DD4BF',
+                          bgcolor: 'rgba(45, 212, 191, 0.12)',
+                          border: '1px solid rgba(45, 212, 191, 0.28)',
+                        }}
+                      >
+                        KV {aiMeta.cacheLabel}
+                      </Typography>
+                    )}
+                  </Box>
 
                   <Tooltip title="Copy this log line">
                     <IconButton

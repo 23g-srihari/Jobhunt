@@ -1,6 +1,7 @@
 """OpenRouter exception types, KV-cache message builder, and HTTP protocol helpers."""
 
 import contextlib
+import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -90,6 +91,36 @@ class OpenRouterCompletionResult:
     output_tokens: int
     cost_usd: float
     cached_tokens: int
+    model_used: str = ""
+
+
+def build_default_http_client() -> httpx.AsyncClient:
+    """Create shared pooled AsyncClient with bounded OpenRouter timeouts."""
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(
+            connect=DEFAULT_CONNECT_TIMEOUT_SECONDS,
+            read=DEFAULT_READ_TIMEOUT_SECONDS,
+            write=DEFAULT_CONNECT_TIMEOUT_SECONDS,
+            pool=DEFAULT_CONNECT_TIMEOUT_SECONDS,
+        ),
+        limits=httpx.Limits(
+            max_connections=20,
+            max_keepalive_connections=10,
+            keepalive_expiry=30.0,
+        ),
+    )
+
+
+def compute_backoff_sleep(
+    attempt: int, response: httpx.Response | None = None
+) -> float:
+    """Extract Retry-After header or calculate jittered backoff delay."""
+    if response is not None:
+        retry_after = parse_retry_after(response.headers.get("Retry-After"))
+        if retry_after is not None:
+            return min(retry_after, MAX_RETRY_AFTER_CAP_SECONDS)
+    ladder_idx = min(attempt - 1, len(RETRY_BACKOFF_LADDER) - 1)
+    return max(1.0, RETRY_BACKOFF_LADDER[ladder_idx] * random.uniform(0.75, 1.25))
 
 
 def safe_exc_detail(exc: Exception) -> str:
@@ -105,6 +136,17 @@ def is_free_model(model: str) -> bool:
     """Return True when OpenRouter model ID targets free-tier routing."""
     cleaned = model.strip().lower()
     return cleaned.endswith(":free") or cleaned == "openrouter/free"
+
+
+def resolve_effective_model(requested: str, response_model: str) -> str:
+    """Resolve actual underlying model ID when using the openrouter/free router."""
+    clean_req = requested.strip()
+    clean_resp = response_model.strip()
+    if clean_req == "openrouter/free" and clean_resp:
+        if is_free_model(clean_resp):
+            return clean_resp
+        return f"{clean_resp}:free"
+    return clean_req
 
 
 def parse_retry_after(header_value: str | None) -> float | None:
@@ -170,7 +212,9 @@ def build_completion_request(
     return headers, payload
 
 
-def parse_completion_response(response: httpx.Response) -> OpenRouterCompletionResult:
+def parse_completion_response(
+    response: httpx.Response, *, requested_model: str = ""
+) -> OpenRouterCompletionResult:
     """Validate 200 completion JSON and extract content plus token usage."""
     data = response.json()
     choices = data.get("choices")
@@ -182,12 +226,19 @@ def parse_completion_response(response: httpx.Response) -> OpenRouterCompletionR
     if not content or not str(content).strip():
         raise OpenRouterTransientError("OpenRouter returned empty message content.")
     inp, outp = extract_token_counts(data)
+    raw_model = str(data.get("model") or "").strip()
+    effective = (
+        resolve_effective_model(requested_model, raw_model)
+        if requested_model
+        else raw_model
+    )
     return OpenRouterCompletionResult(
         content=str(content),
         input_tokens=inp,
         output_tokens=outp,
         cost_usd=extract_usage_cost(data),
         cached_tokens=extract_cached_token_counts(data),
+        model_used=effective,
     )
 
 
@@ -199,9 +250,10 @@ def record_usage_safely(
     """Invoke usage recorder callback without breaking older signatures."""
     if recorder is None:
         return
+    effective = parsed.model_used or model
     try:
         recorder(
-            model,
+            effective,
             parsed.input_tokens,
             parsed.output_tokens,
             parsed.cost_usd,
@@ -209,7 +261,9 @@ def record_usage_safely(
         )
     except TypeError:
         with contextlib.suppress(Exception):
-            recorder(model, parsed.input_tokens, parsed.output_tokens, parsed.cost_usd)
+            recorder(
+                effective, parsed.input_tokens, parsed.output_tokens, parsed.cost_usd
+            )
     except Exception:
         pass
 

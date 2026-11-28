@@ -8,6 +8,7 @@ from http import HTTPStatus
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from jobhunt_api.api.app import create_app
@@ -26,8 +27,10 @@ from jobhunt_api.modules.matching.adapters.openrouter_usage import (
     extract_cached_token_counts,
     extract_token_counts,
     extract_usage_cost,
+    fetch_openrouter_key_usage,
 )
 from jobhunt_api.modules.matching.contracts import JobMatchTarget
+from jobhunt_api.modules.matching.settings import MatchingSettingsUpdate
 from jobhunt_api.modules.resumes import ResumeDetail
 
 
@@ -251,10 +254,110 @@ def test_openrouter_evaluator_extracts_and_records_usage(tmp_path: Path) -> None
     assert summary.last_model == "deepseek/deepseek-chat"
 
 
+def test_fetch_openrouter_key_usage_reads_key_cap_quota_and_wallet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fetch_openrouter_key_usage reads cap, reset cadence, free quota, and credits."""
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/api/v1/key"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "usage": 0.5,
+                        "usage_daily": 0.01,
+                        "usage_weekly": 0.25,
+                        "usage_monthly": 0.5,
+                        "limit": 50.0,
+                        "limit_remaining": 49.5,
+                        "limit_reset": "daily",
+                        "free_model_daily_requests": {
+                            "used": 3,
+                            "limit": 50,
+                            "remaining": 47,
+                        },
+                        "is_free_tier": False,
+                        "label": "JobHunt Key",
+                    }
+                },
+            )
+        if request.url.path.endswith("/api/v1/credits"):
+            return httpx.Response(
+                200,
+                json={"data": {"total_credits": 10.0, "total_usage": 2.35}},
+            )
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **_kw: real_async_client(transport=httpx.MockTransport(_handler)),
+    )
+
+    credits = asyncio.run(fetch_openrouter_key_usage("sk-or-test-key"))
+    assert credits is not None
+    assert credits.limit_remaining_usd == 49.5
+    assert credits.limit_reset == "daily"
+    assert credits.total_credits_usd == 10.0
+    assert credits.account_balance_usd == 7.65
+    assert credits.free_requests_used == 3
+    assert credits.free_requests_limit == 50
+    assert credits.free_requests_remaining == 47
+    assert credits.usage_daily_usd == 0.01
+
+
+def test_fetch_openrouter_key_usage_omits_balance_when_zero_prepaid_credits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When OpenRouter total_credits == 0, account_balance_usd stays None."""
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/api/v1/key"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "usage": 0.0024,
+                        "limit": 50.0,
+                        "limit_remaining": 49.9976,
+                        "limit_reset": "daily",
+                        "free_model_daily_requests": {
+                            "used": 0,
+                            "limit": 50,
+                            "remaining": 50,
+                        },
+                        "is_free_tier": True,
+                    }
+                },
+            )
+        if request.url.path.endswith("/api/v1/credits"):
+            return httpx.Response(
+                200,
+                json={"data": {"total_credits": 0, "total_usage": 0.0024}},
+            )
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **_kw: real_async_client(transport=httpx.MockTransport(_handler)),
+    )
+
+    credits = asyncio.run(fetch_openrouter_key_usage("sk-or-test-key"))
+    assert credits is not None
+    assert credits.total_credits_usd == 0.0
+    assert credits.account_balance_usd is None
+    assert credits.free_requests_remaining == 50
+    assert credits.free_requests_limit == 50
+
+
 def test_matching_usage_endpoint_returns_periods_models_and_live_credits(
     tmp_path: Path,
 ) -> None:
-    """GET /api/matching/usage returns per-model stats, cache hits, and USD spend."""
+    """GET /api/matching/usage returns configured model, live sync, and credits."""
     db_path = tmp_path / "usage_route.db"
     init_database(db_path)
     repo = JobHuntRepository(db_path)
@@ -263,6 +366,12 @@ def test_matching_usage_endpoint_returns_periods_models_and_live_credits(
     )
 
     app = create_app(repository=repo)
+    app.state.matching_settings_manager.update_settings(
+        MatchingSettingsUpdate(
+            selected_model="minimax/minimax-m3.1-flash",
+            hybrid_mode_enabled=True,
+        )
+    )
 
     async def _fake_credits(_api_key: str) -> OpenRouterCreditUsage:
         return OpenRouterCreditUsage(
@@ -270,8 +379,14 @@ def test_matching_usage_endpoint_returns_periods_models_and_live_credits(
             usage_daily_usd=0.12,
             usage_weekly_usd=0.45,
             usage_monthly_usd=1.25,
-            limit_usd=10.0,
-            limit_remaining_usd=8.75,
+            limit_usd=50.0,
+            limit_remaining_usd=48.75,
+            limit_reset="daily",
+            account_balance_usd=8.75,
+            total_credits_usd=10.0,
+            free_requests_used=2,
+            free_requests_limit=50,
+            free_requests_remaining=48,
             is_free_tier=False,
             label="JobHunt Key",
         )
@@ -292,8 +407,15 @@ def test_matching_usage_endpoint_returns_periods_models_and_live_credits(
     assert data["daily"]["by_model"][0]["is_free"] is False
     assert data["monthly"]["cost_usd"] == 1.25
     assert data["yearly"]["cost_usd"] == 1.25
+    assert data["selected_model"] == "minimax/minimax-m3.1-flash"
+    assert data["hybrid_mode_enabled"] is True
     assert data["last_model"] == "google/gemini-2.5-flash"
-    assert data["openrouter_credits"]["limit_remaining_usd"] == 8.75
+    assert data["synced_at"]
+    assert data["openrouter_credits"]["limit_remaining_usd"] == 48.75
+    assert data["openrouter_credits"]["limit_reset"] == "daily"
+    assert data["openrouter_credits"]["account_balance_usd"] == 8.75
+    assert data["openrouter_credits"]["free_requests_remaining"] == 48
+    assert data["openrouter_credits"]["free_requests_limit"] == 50
 
     # Local recorded cost takes precedence and survives offline key lookup
     repo.record_token_usage(
@@ -312,3 +434,37 @@ def test_matching_usage_endpoint_returns_periods_models_and_live_credits(
     assert off_json["daily"]["cached_tokens"] == 1700
     assert off_json["daily"]["cost_usd"] == 0.05
     assert len(off_json["daily"]["by_model"]) == 2
+
+
+def test_free_only_period_never_inherits_key_fallback_cost(tmp_path: Path) -> None:
+    """Windows with zero paid models never inject key-wide USD spend."""
+    db_path = tmp_path / "free_only_usage.db"
+    init_database(db_path)
+    repo = JobHuntRepository(db_path)
+    repo.record_token_usage(
+        "qwen/qwen3-next-80b-a3b-instruct:free", 1800, 320, 0.0, cached_tokens=0
+    )
+
+    app = create_app(repository=repo)
+
+    async def _fake_credits(_api_key: str) -> OpenRouterCreditUsage:
+        return OpenRouterCreditUsage(
+            usage_usd=4.5,
+            usage_daily_usd=1.25,
+            usage_weekly_usd=2.0,
+            usage_monthly_usd=4.5,
+            limit_usd=50.0,
+            limit_remaining_usd=45.5,
+            account_balance_usd=5.5,
+            is_free_tier=False,
+        )
+
+    app.state.openrouter_usage_fetcher = _fake_credits
+    client = TestClient(app)
+
+    res = client.get("/api/matching/usage")
+    assert res.status_code == HTTPStatus.OK
+    data = res.json()
+    assert data["daily"]["requests"] == 1
+    assert data["daily"]["cost_usd"] == 0.0
+    assert data["monthly"]["cost_usd"] == 0.0

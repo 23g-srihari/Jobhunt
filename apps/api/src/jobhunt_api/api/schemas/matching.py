@@ -5,6 +5,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...modules.matching.budget import PAID_SPEND_CAP_USD
+
 
 class MatchingBatchResponse(BaseModel):
     """Execution summary returned after an AI matching batch completes."""
@@ -82,6 +84,81 @@ class OpenRouterModelInfo(BaseModel):
         description="Whether model supports prompt prefix caching"
     )
     is_free: bool = Field(description="Whether model is free of token charges")
+
+
+class ModelUsageView(BaseModel):
+    """Per-model token counts, cache hits, requests, and USD spend for one window."""
+
+    model: str
+    is_free: bool = False
+    input_tokens: int
+    cached_tokens: int = 0
+    output_tokens: int
+    total_tokens: int
+    requests: int
+    cost_usd: float = 0.0
+
+
+class TokenUsagePeriodView(BaseModel):
+    """Token counts, cache hits, USD spend, and per-model breakdown for one window."""
+
+    input_tokens: int
+    cached_tokens: int = 0
+    output_tokens: int
+    total_tokens: int
+    requests: int
+    cost_usd: float = 0.0
+    by_model: list[ModelUsageView] = Field(default_factory=list)
+
+
+class OpenRouterCreditUsageView(BaseModel):
+    """Live USD spend, key cap, free quota, and wallet balance from OpenRouter."""
+
+    usage_usd: float
+    usage_daily_usd: float
+    usage_weekly_usd: float
+    usage_monthly_usd: float
+    limit_usd: float | None = None
+    limit_remaining_usd: float | None = None
+    limit_reset: str | None = None
+    account_balance_usd: float | None = None
+    total_credits_usd: float | None = None
+    free_requests_used: int | None = None
+    free_requests_limit: int | None = None
+    free_requests_remaining: int | None = None
+    is_free_tier: bool = False
+    label: str | None = None
+
+
+class MatchingTokenUsageResponse(BaseModel):
+    """Combined local OpenRouter token logs, cycle cap state, and live credits."""
+
+    daily: TokenUsagePeriodView
+    monthly: TokenUsagePeriodView
+    yearly: TokenUsagePeriodView
+    all_time: TokenUsagePeriodView
+    selected_model: str = ""
+    hybrid_mode_enabled: bool = False
+    paid_spend_cap_usd: float = PAID_SPEND_CAP_USD
+    lifetime_spend_usd: float = 0.0
+    cycle_spend_usd: float = 0.0
+    cycle_remaining_usd: float = PAID_SPEND_CAP_USD
+    spend_baseline_usd: float = 0.0
+    budget_unlocked_at: str | None = None
+    free_only_locked: bool = False
+    spend_cap_locked: bool = False
+    manual_free_only: bool = False
+    last_model: str | None = None
+    last_recorded_at: str | None = None
+    synced_at: str = ""
+    has_api_key: bool = False
+    openrouter_credits: OpenRouterCreditUsageView | None = None
+
+
+class FreeOnlyToggleRequest(BaseModel):
+    """Toggle manual stop-paid-models lock forcing strictly :free evaluations."""
+
+    manual_free_only: bool
 
 
 def _extract_cache_pricing(

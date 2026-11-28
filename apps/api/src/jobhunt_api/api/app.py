@@ -1,6 +1,7 @@
 """FastAPI composition root wiring modules, dependency overrides, and state."""
 
 import contextlib
+import os
 from collections.abc import AsyncIterator, Sequence
 from http import HTTPStatus
 from pathlib import Path
@@ -41,40 +42,19 @@ from ..modules.matching import (
     MatchingEngineConfig,
     MatchingSettingsManager,
 )
+from ..modules.matching.adapters.openrouter_usage import fetch_openrouter_key_usage
 from ..modules.resumes import ResumeStorageManager
-from .routes import (
-    auth as _auth_module,
-)
-from .routes import (
-    candidate_profile as _candidate_profile_module,
-)
-from .routes import (
-    code_red as _code_red_module,
-)
-from .routes import (
-    collection as _collection_module,
-)
-from .routes import (
-    hunt_logs as _hunt_logs_module,
-)
-from .routes import (
-    logs as _logs_module,
-)
-from .routes import (
-    matching as _matching_module,
-)
-from .routes import (
-    notifications as _notifications_module,
-)
-from .routes import (
-    orchestrator as _orchestrator_module,
-)
-from .routes import (
-    resumes as _resumes_module,
-)
-from .routes import (
-    search_profiles as _search_profiles_module,
-)
+from .routes import auth as _auth_module
+from .routes import candidate_profile as _candidate_profile_module
+from .routes import code_red as _code_red_module
+from .routes import collection as _collection_module
+from .routes import hunt_logs as _hunt_logs_module
+from .routes import logs as _logs_module
+from .routes import matching as _matching_module
+from .routes import notifications as _notifications_module
+from .routes import orchestrator as _orchestrator_module
+from .routes import resumes as _resumes_module
+from .routes import search_profiles as _search_profiles_module
 from .routes.auth import get_auth_service
 from .routes.candidate_profile import get_candidate_service
 from .routes.collection import get_collectors, get_state_store
@@ -204,7 +184,6 @@ def create_app(
         openapi_url=None,
         lifespan=_lifespan,
     )
-
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -241,15 +220,14 @@ def create_app(
         repo.save_log(level=lvl, source="RESUME_MANAGER", message=message)
 
     resumes_mgr = resume_manager or ResumeStorageManager(
-        db_path=db_path,
-        storage_dir=resumes_dir,
-        log_emitter=_resume_log,
+        db_path=db_path, storage_dir=resumes_dir, log_emitter=_resume_log
     )
     active_collectors = (
         tuple(collectors) if collectors is not None else _build_default_collectors()
     )
     settings_mgr = matching_settings_manager or MatchingSettingsManager(
-        settings_path=settings_path
+        settings_path=settings_path,
+        spend_reader=lambda: float(repo.get_token_usage().all_time.cost_usd),
     )
 
     def _matching_log(level: str, message: str) -> None:
@@ -264,10 +242,22 @@ def create_app(
         config=engine_cfg,
         log_emitter=_matching_log,
     )
+
+    async def _sync_remote_spend(api_key: str) -> float | None:
+        fetcher = getattr(app.state, "openrouter_usage_fetcher", None)
+        if callable(fetcher):
+            usage_info = await fetcher(api_key)
+        elif not os.environ.get("PYTEST_CURRENT_TEST"):
+            usage_info = await fetch_openrouter_key_usage(api_key, timeout=2.0)
+        else:
+            return None
+        return float(usage_info.usage_usd) if usage_info is not None else None
+
     if matching_batch_engine is None:
         matching_engine.set_live_free_models_provider(
-            _matching_module.get_cached_free_model_ids
+            _matching_module.get_live_free_model_ids
         )
+        matching_engine.set_remote_spend_provider(_sync_remote_spend)
     active_orchestrator = orchestrator or MasterCollectionOrchestrator(
         OrchestratorComponents(
             repository=repo,

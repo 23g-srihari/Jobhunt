@@ -16,7 +16,9 @@ from .adapters.openrouter_routing import (
     FreeTierRateLimiter,
     HybridModelRouter,
     build_free_model_pool,
+    rank_free_model_ids,
 )
+from .budget import PAID_SPEND_CAP_USD, PaidSpendGuard
 from .contracts import (
     ExperienceVerdict,
     InterviewRound,
@@ -57,6 +59,7 @@ __all__ = [
     "DEFAULT_MATCH_THRESHOLD",
     "DEFAULT_SELECTED_MODEL",
     "HYBRID_DEFAULT_CONCURRENCY",
+    "PAID_SPEND_CAP_USD",
     "SYSTEM_PROMPT",
     "EvaluationFatalError",
     "ExperienceVerdict",
@@ -82,6 +85,7 @@ __all__ = [
     "OpenRouterFatalError",
     "OpenRouterModelUnavailableError",
     "OpenRouterTransientError",
+    "PaidSpendGuard",
     "ResumeEvaluation",
     "build_free_model_pool",
     "build_matching_user_prompt",
@@ -90,5 +94,6 @@ __all__ = [
     "is_masked_key",
     "mask_api_key",
     "parse_llm_matching_response",
+    "rank_free_model_ids",
     "sanitize_text",
 ]

@@ -9,38 +9,29 @@ from typing import cast
 from ..collection.storage.repository import JobHuntRepository
 from ..resumes import ResumeDetail, ResumeStorageManager
 from .adapters.openrouter import OpenRouterEvaluator
-from .adapters.openrouter_routing import HybridModelRouter, build_free_model_pool
-from .contracts import (
-    JobMatchEvaluationResult,
-    JobMatchTarget,
-    MatchBatchReport,
-    MatchingEngineConfig,
-)
+from .adapters.openrouter_routing import DEFAULT_FREE_MODEL_POOL, HybridModelRouter
+from .budget import PAID_SPEND_CAP_USD, PaidSpendGuard
+from .contracts import JobMatchEvaluationResult, MatchBatchReport, MatchingEngineConfig
 from .evaluator import EvaluationFatalError, JobMatchEvaluator
-from .persistence import save_match_evaluation
+from .persistence import (
+    LiveFreeModelsProvider,
+    RemoteSpendProvider,
+    build_batch_report_and_log,
+    build_empty_report,
+    build_match_target,
+    fetch_live_free_models,
+    format_approved_model_tag,
+    format_batch_start_log,
+    format_hybrid_pool_log,
+    format_runtime_model_label,
+    record_eval_failure,
+    resolve_free_candidate_pool,
+    save_match_evaluation,
+    sync_remote_spend_floor,
+)
 from .settings import MatchingSettings, MatchingSettingsManager
 
 LogEmitter = Callable[[str, str], None]
-LiveFreeModelsProvider = Callable[[], Sequence[str]]
-
-
-def _format_exc_line(exc: BaseException) -> str:
-    detail = " ".join(str(exc).split())
-    if len(detail) > 240:
-        detail = f"{detail[:237]}..."
-    if detail:
-        return f"[{exc.__class__.__name__}]: {detail}"
-    return f"[{exc.__class__.__name__}]"
-
-
-def _report_empty() -> MatchBatchReport:
-    return MatchBatchReport(
-        total_processed=0,
-        approved_count=0,
-        rejected_count=0,
-        failed_count=0,
-        duration_seconds=0.0,
-    )
 
 
 class JobMatchingBatchEngine:
@@ -67,11 +58,20 @@ class JobMatchingBatchEngine:
         self._concurrency = max(1, cfg.concurrency)
         self._threshold = cfg.match_threshold
         self._log_emitter = log_emitter
-        self._stop_requested = False
-        self._is_running = False
+        self._stop_requested, self._is_running = False, False
         self._hybrid_router: HybridModelRouter | None = None
         self._router_signature: tuple[str, str, tuple[str, ...]] | None = None
         self._live_free_models_provider: LiveFreeModelsProvider | None = None
+        self._remote_spend_provider: RemoteSpendProvider | None = None
+        self._resolved_live_free: tuple[str, ...] = ()
+        self._batch_model_stats: dict[str, list[int]] = {}
+        self._spend_guard = PaidSpendGuard(
+            self._read_local_spend_usd,
+            cap_usd=self._read_spend_cap_usd,
+            baseline_fn=self._read_spend_baselines,
+            manual_lock_fn=self._read_manual_free_only,
+            observed_remote_fn=self._read_observed_remote_usd,
+        )
 
     @property
     def is_running(self) -> bool:
@@ -82,13 +82,51 @@ class JobMatchingBatchEngine:
         """Return active persistent Hybrid router if Hybrid Mode is enabled."""
         return self._hybrid_router
 
+    @property
+    def spend_guard(self) -> PaidSpendGuard:
+        """Return hard paid-spend guard enforcing free-only lock."""
+        return self._spend_guard
+
     def set_live_free_models_provider(self, provider: LiveFreeModelsProvider) -> None:
-        """Register callable returning currently active OpenRouter :free model IDs."""
+        """Register sync or async provider returning live OpenRouter :free IDs."""
         self._live_free_models_provider = provider
+
+    def set_remote_spend_provider(self, provider: RemoteSpendProvider) -> None:
+        """Register sync or async provider fetching remote OpenRouter USD spend."""
+        self._remote_spend_provider = provider
 
     def request_stop(self) -> None:
         """Signal running batch to halt after in-flight tasks finish."""
         self._stop_requested = True
+
+    def _get_settings_or_none(self) -> MatchingSettings | None:
+        if self._settings_mgr is not None:
+            with contextlib.suppress(Exception):
+                return self._settings_mgr.get_settings()
+        return None
+
+    def _read_local_spend_usd(self) -> float:
+        with contextlib.suppress(Exception):
+            return float(self._repo.get_token_usage().all_time.cost_usd)
+        return 0.0
+
+    def _read_spend_cap_usd(self) -> float:
+        s = self._get_settings_or_none()
+        return float(s.paid_spend_cap_usd) if s is not None else PAID_SPEND_CAP_USD
+
+    def _read_spend_baselines(self) -> tuple[float, float]:
+        s = self._get_settings_or_none()
+        if s is None:
+            return (0.0, 0.0)
+        return float(s.spend_baseline_usd), float(s.remote_spend_baseline_usd)
+
+    def _read_manual_free_only(self) -> bool:
+        s = self._get_settings_or_none()
+        return bool(s.manual_free_only) if s is not None else False
+
+    def _read_observed_remote_usd(self) -> float:
+        s = self._get_settings_or_none()
+        return float(s.observed_remote_spend_usd) if s is not None else 0.0
 
     def _record_token_usage(
         self,
@@ -98,6 +136,9 @@ class JobMatchingBatchEngine:
         cost_usd: float = 0.0,
         cached_tokens: int = 0,
     ) -> None:
+        counts = self._batch_model_stats.setdefault(model, [0, 0])
+        counts[0] += 1
+        counts[1] += max(0, int(cached_tokens))
         with contextlib.suppress(Exception):
             self._repo.record_token_usage(
                 model, input_tokens, output_tokens, cost_usd, cached_tokens
@@ -107,39 +148,42 @@ class JobMatchingBatchEngine:
         self, settings: MatchingSettings
     ) -> HybridModelRouter | None:
         if not settings.hybrid_mode_enabled:
-            self._hybrid_router = None
-            self._router_signature = None
+            self._hybrid_router, self._router_signature = None, None
             return None
-        live_free: Sequence[str] = ()
-        if self._live_free_models_provider is not None:
-            with contextlib.suppress(Exception):
-                live_free = self._live_free_models_provider()
-        pool = build_free_model_pool(
-            preferred_free_model=settings.fallback_model,
-            live_free_models=live_free,
+        pool = resolve_free_candidate_pool(
+            settings.fallback_model,
+            self._resolved_live_free,
+            self._live_free_models_provider,
         )
         sig = (settings.selected_model, settings.fallback_model, pool)
         if self._hybrid_router is None or self._router_signature != sig:
             self._hybrid_router = HybridModelRouter(
-                paid_model=settings.selected_model,
-                free_models=pool,
+                paid_model=settings.selected_model, free_models=pool
             )
             self._router_signature = sig
+            self._emit_log(
+                "INFO", format_hybrid_pool_log(pool, settings.selected_model)
+            )
         return self._hybrid_router
 
     def _resolve_runtime_evaluator(
         self,
-    ) -> tuple[JobMatchEvaluator, int, int, str]:
+    ) -> tuple[JobMatchEvaluator, int, int, str, str]:
         evaluator = self._evaluator
-        concurrency = self._concurrency
-        threshold = self._threshold
-        router: HybridModelRouter | None = None
-        label = ""
+        concurrency, threshold = self._concurrency, self._threshold
+        hybrid, label = False, ""
+        free_pool: tuple[str, ...] = DEFAULT_FREE_MODEL_POOL
 
         if self._settings_mgr is not None:
             settings = self._settings_mgr.get_settings()
             concurrency = max(1, settings.concurrency)
             threshold = settings.match_threshold
+            hybrid = settings.hybrid_mode_enabled
+            free_pool = resolve_free_candidate_pool(
+                settings.fallback_model,
+                self._resolved_live_free,
+                self._live_free_models_provider,
+            )
             router = self._resolve_hybrid_router(settings)
             if evaluator is None:
                 or_eval = OpenRouterEvaluator(
@@ -150,64 +194,69 @@ class JobMatchingBatchEngine:
                 )
                 or_eval.attach_hybrid_router(router)
                 evaluator = or_eval
-            label = (
-                f"hybrid(free->{settings.selected_model})"
-                if settings.hybrid_mode_enabled
-                else settings.selected_model
-            )
+            label = format_runtime_model_label(settings, self._spend_guard)
 
         if evaluator is None:
             raise RuntimeError("No evaluator configured for matching engine.")
+        if callable(usage_fn := getattr(evaluator, "attach_usage_recorder", None)):
+            usage_fn(self._record_token_usage)
+        if callable(spend_fn := getattr(evaluator, "attach_spend_guard", None)):
+            spend_fn(self._spend_guard, free_models=free_pool)
 
-        attach_fn = getattr(evaluator, "attach_usage_recorder", None)
-        if callable(attach_fn):
-            attach_fn(self._record_token_usage)
-
+        eff_conc, conc_note = self._spend_guard.resolve_runtime_concurrency(
+            concurrency, hybrid=hybrid
+        )
         if not label:
             label = (
                 getattr(evaluator, "_selected_model", None)
                 or evaluator.__class__.__name__
             )
-        return evaluator, concurrency, threshold, label
+        return evaluator, eff_conc, threshold, label, conc_note
 
     async def run_batch(self, limit: int | None = None) -> MatchBatchReport:
         """Warm cache on Job #1, then run remaining pending jobs concurrently."""
         if self._is_running:
             raise RuntimeError("Matching batch is already running.")
-
         resumes = self._resume_mgr.get_all_resumes()
         if not resumes:
             self._emit_log(
                 "INFO", "No active resumes configured. Skipping AI matching batch."
             )
-            return _report_empty()
-
+            return build_empty_report()
         pending_jobs = self._repo.get_pending_ai_jobs(limit=limit)
         if not pending_jobs:
-            return _report_empty()
+            return build_empty_report()
 
-        evaluator, concurrency, threshold, model_label = (
-            self._resolve_runtime_evaluator()
+        self._batch_model_stats.clear()
+        await sync_remote_spend_floor(
+            self._remote_spend_provider, self._settings_mgr, self._spend_guard
         )
-        self._is_running = True
-        self._stop_requested = False
-        start_time = time.monotonic()
+        refreshed = await fetch_live_free_models(
+            self._live_free_models_provider, self._settings_mgr, self._spend_guard
+        )
+        if refreshed is not None:
+            self._resolved_live_free = refreshed
+        evaluator, conc, threshold, label, note = self._resolve_runtime_evaluator()
+        self._is_running, self._stop_requested, start_time = (
+            True,
+            False,
+            time.monotonic(),
+        )
 
         try:
             self._emit_log(
                 "INFO",
-                f"Starting AI matching batch: {len(pending_jobs)} jobs "
-                f"(model={model_label}, concurrency={concurrency}, "
-                f"threshold={threshold}%).",
+                format_batch_start_log(len(pending_jobs), label, conc, threshold, note),
             )
             outcomes = await self._execute_jobs_with_warmup(
-                pending_jobs,
-                resumes,
-                evaluator,
-                concurrency=concurrency,
-                threshold=threshold,
+                pending_jobs, resumes, evaluator, concurrency=conc, threshold=threshold
             )
-            return self._summarize_batch(outcomes, time.monotonic() - start_time)
+            elapsed = time.monotonic() - start_time
+            report, lvl, msg = build_batch_report_and_log(
+                outcomes, elapsed, self._batch_model_stats
+            )
+            self._emit_log(lvl, msg)
+            return report
         finally:
             self._is_running = False
 
@@ -223,7 +272,6 @@ class JobMatchingBatchEngine:
         outcomes: list[str] = []
         remaining_jobs = pending_jobs
 
-        # Warm KV cache on Job #1 before spawning parallel workers
         if concurrency > 1 and len(pending_jobs) > 1 and not self._stop_requested:
             first_outcome = await self._process_single_job(
                 pending_jobs[0], resumes, evaluator=evaluator, threshold=threshold
@@ -250,31 +298,6 @@ class JobMatchingBatchEngine:
             outcomes.extend(["CANCELLED"] * len(remaining_jobs))
         return outcomes
 
-    def _summarize_batch(
-        self, outcomes: list[str], elapsed_seconds: float
-    ) -> MatchBatchReport:
-        approved_count = sum(1 for o in outcomes if o == "APPROVED")
-        rejected_count = sum(1 for o in outcomes if o == "REJECTED")
-        failed_count = sum(1 for o in outcomes if o == "FAILED")
-        cancelled_count = sum(1 for o in outcomes if o == "CANCELLED")
-        duration = round(elapsed_seconds, 2)
-        processed = approved_count + rejected_count + failed_count
-        cancel_note = f", {cancelled_count} cancelled" if cancelled_count else ""
-        lvl = "WARNING" if failed_count > 0 or cancelled_count > 0 else "INFO"
-        self._emit_log(
-            lvl,
-            f"AI matching finished in {duration}s: {processed} evaluated "
-            f"({approved_count} approved, {rejected_count} rejected, "
-            f"{failed_count} failed{cancel_note}).",
-        )
-        return MatchBatchReport(
-            total_processed=processed,
-            approved_count=approved_count,
-            rejected_count=rejected_count,
-            failed_count=failed_count,
-            duration_seconds=duration,
-        )
-
     async def _process_single_job(
         self,
         job: dict[str, object],
@@ -283,48 +306,32 @@ class JobMatchingBatchEngine:
         evaluator: JobMatchEvaluator,
         threshold: int,
     ) -> str:
-        job_id = str(job["job_id"])
-        role = str(job["role"])
-        company = str(job.get("company") or "Unknown")
-        target = JobMatchTarget(
-            job_id=job_id,
-            role=role,
-            company=company,
-            location=str(job.get("location") or ""),
-            description=str(job.get("description") or ""),
-            is_remote=bool(job.get("is_remote", False)),
-            date_posted=str(job["date_posted"]) if job.get("date_posted") else None,
-        )
-
+        target = build_match_target(job)
         try:
             result: JobMatchEvaluationResult = await evaluator.evaluate_job(
                 target=target, resumes=resumes
             )
-            outcome = save_match_evaluation(self._repo, job_id, result, threshold)
+            outcome = save_match_evaluation(
+                self._repo, target.job_id, result, threshold
+            )
             if outcome == "APPROVED":
+                tag = format_approved_model_tag(result.model_used, result.cached_tokens)
                 self._emit_log(
                     "INFO",
-                    f"Approved fit ({result.highest_score}%): '{role}' @ {company} "
-                    f"[{job_id}] matched '{result.best_resume_name}'.",
+                    f"Approved fit ({result.highest_score}%): '{target.role}' @ "
+                    f"{target.company} [{target.job_id}] "
+                    f"matched '{result.best_resume_name}'{tag}.",
                 )
             return outcome
         except EvaluationFatalError as fatal_exc:
             self.request_stop()
-            self._repo.save_ai_evaluation_result(job_id=job_id, ai_status="FAILED")
-            self._emit_log(
-                "ERROR",
-                f"AI circuit breaker tripped on '{role}' @ {company} ({job_id}) "
-                f"{_format_exc_line(fatal_exc)}. Halting batch.",
+            return record_eval_failure(
+                self._repo, self._emit_log, target, fatal_exc, is_fatal=True
             )
-            return "CANCELLED"
         except Exception as exc:
-            self._repo.save_ai_evaluation_result(job_id=job_id, ai_status="FAILED")
-            self._emit_log(
-                "ERROR",
-                f"AI evaluation error on '{role}' @ {company} ({job_id}) "
-                f"{_format_exc_line(exc)}",
+            return record_eval_failure(
+                self._repo, self._emit_log, target, exc, is_fatal=False
             )
-            return "FAILED"
 
     def _emit_log(self, level: str, message: str) -> None:
         normalized = "WARNING" if level.upper() == "WARN" else level.upper()

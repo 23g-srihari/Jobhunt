@@ -17,6 +17,15 @@ interface NotificationsListApiResponse {
   retention_days: number;
 }
 
+export interface CodeRedStatus {
+  active: boolean;
+  sources: string[];
+  title: string;
+  message: string;
+  triggered_at: string | null;
+  acknowledged_at: string | null;
+}
+
 const VALID_TYPES = new Set<AppNotificationType>([
   'crawl',
   'match',
@@ -77,6 +86,28 @@ export const notificationService = {
   async clearAllNotifications(): Promise<void> {
     await apiRequest<{ deleted: number }>('/notifications', {
       method: 'DELETE',
+    });
+  },
+
+  async getCodeRedStatus(): Promise<CodeRedStatus> {
+    return apiRequest<CodeRedStatus>('/system/code-red');
+  },
+
+  async triggerTestCodeRed(): Promise<CodeRedStatus> {
+    return apiRequest<CodeRedStatus>('/system/code-red/test', {
+      method: 'POST',
+    });
+  },
+
+  async acknowledgeCodeRed(): Promise<CodeRedStatus> {
+    return apiRequest<CodeRedStatus>('/system/code-red/acknowledge', {
+      method: 'POST',
+    });
+  },
+
+  async stopAndAcknowledgeCodeRed(): Promise<CodeRedStatus> {
+    return apiRequest<CodeRedStatus>('/system/code-red/stop', {
+      method: 'POST',
     });
   },
 };

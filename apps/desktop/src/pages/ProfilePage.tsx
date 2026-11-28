@@ -3,6 +3,7 @@ import { Box, CircularProgress, useTheme } from '@mui/material';
 import AppLayout from '@/components/layout/AppLayout';
 import NotificationSnackbar from '@/components/common/NotificationSnackbar';
 import ProfileHeader from '@/components/profile/ProfileHeader';
+import TokenUsageSection from '@/components/profile/TokenUsageSection';
 import ResumeStrategyHub from '@/components/profile/ResumeStrategyHub';
 import TargetSearchRolesSection from '@/components/profile/TargetSearchRolesSection';
 import ExperienceSection from '@/components/profile/ExperienceSection';
@@ -23,6 +24,10 @@ import {
   toFrontendResumeSlot,
   searchRolesService,
   toFrontendTargetRole,
+  matchingService,
+  MatchingTokenUsageResponse,
+  collectionService,
+  LogEventItem,
 } from '@/services';
 import { useUserProfile } from '@/context/UserProfileContext';
 
@@ -62,10 +67,15 @@ function BlueprintGrid({ children }: { children: React.ReactNode }) {
 export default function ProfilePage() {
   const [profile, setProfile] = useState<CandidateProfileData>(INITIAL_PROFILE);
   const [isLoading, setIsLoading] = useState(true);
+  const [tokenUsage, setTokenUsage] = useState<MatchingTokenUsageResponse | null>(null);
+  const [loadingUsage, setLoadingUsage] = useState(false);
+  const [unlockingBudget, setUnlockingBudget] = useState(false);
+  const [togglingFreeOnly, setTogglingFreeOnly] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; severity: 'success' | 'error' } | null>(null);
   const { updateUserIdentity } = useUserProfile();
 
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
+    usage: true,
     resumes: true,
     roles: true,
     experience: true,
@@ -77,7 +87,56 @@ export default function ProfilePage() {
     education: false,
   });
 
-  // Load candidate profile, resumes, and search roles on mount
+  const fetchTokenUsage = useCallback(async (silent = false) => {
+    if (!silent) setLoadingUsage(true);
+    try {
+      const res = await matchingService.getTokenUsage();
+      setTokenUsage(res);
+    } catch {
+      // Preserve last fetched token totals cleanly
+    } finally {
+      if (!silent) setLoadingUsage(false);
+    }
+  }, []);
+
+  const handleUnlockBudget = useCallback(async () => {
+    setUnlockingBudget(true);
+    try {
+      const res = await matchingService.unlockBudgetCycle();
+      setTokenUsage(res);
+      const cap = res.paid_spend_cap_usd ?? 10;
+      setFeedback({
+        message: `New $${cap.toFixed(2)} paid spend cycle unlocked — configured model routing restored.`,
+        severity: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to unlock new budget cycle';
+      setFeedback({ message: msg, severity: 'error' });
+    } finally {
+      setUnlockingBudget(false);
+    }
+  }, []);
+
+  const handleToggleFreeOnly = useCallback(async (nextFreeOnly: boolean) => {
+    setTogglingFreeOnly(true);
+    try {
+      const res = await matchingService.toggleManualFreeOnly(nextFreeOnly);
+      setTokenUsage(res);
+      setFeedback({
+        message: nextFreeOnly
+          ? 'Free Models Only enabled — paid models stopped and evaluations will use :free models with jittered retry.'
+          : 'Manual Free-Only disabled — saved paid model & concurrency restored.',
+        severity: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to toggle Free Models Only';
+      setFeedback({ message: msg, severity: 'error' });
+    } finally {
+      setTogglingFreeOnly(false);
+    }
+  }, []);
+
+  // Load candidate profile, resumes, search roles, and token usage on mount
   useEffect(() => {
     let isMounted = true;
 
@@ -85,10 +144,11 @@ export default function ProfilePage() {
       try {
         setIsLoading(true);
 
-        const [candRes, resumesRes, rolesRes] = await Promise.allSettled([
+        const [candRes, resumesRes, rolesRes, usageRes] = await Promise.allSettled([
           profileService.getProfile(),
           resumeService.listResumes(),
           searchRolesService.listProfiles(),
+          matchingService.getTokenUsage(),
         ]);
 
         if (!isMounted) return;
@@ -104,6 +164,10 @@ export default function ProfilePage() {
             experiences: toFrontendExperiences(val.experiences || []),
             education: toFrontendEducation(val.education || []),
           };
+        }
+
+        if (usageRes.status === 'fulfilled') {
+          setTokenUsage(usageRes.value);
         }
 
         // Resumes (slots 1 to 4) + hydrate markdown details so edits preserve content
@@ -157,6 +221,59 @@ export default function ProfilePage() {
       isMounted = false;
     };
   }, [updateUserIdentity]);
+
+  // Real-time token usage sync via SSE events, window focus, and 10s live polling
+  useEffect(() => {
+    const eventSource = new EventSource(collectionService.getLogStreamUrl());
+    eventSource.onmessage = (event) => {
+      try {
+        const parsed = JSON.parse(event.data) as LogEventItem;
+        const src = (parsed?.source || '').toUpperCase();
+        const msg = (parsed?.message || '').toLowerCase();
+        if (
+          src === 'AI_MATCHER' &&
+          (msg.includes('finished') ||
+            msg.includes('approved') ||
+            msg.includes('updated ai matching settings') ||
+            msg.includes('connection test') ||
+            msg.includes('recovered') ||
+            msg.includes('switching') ||
+            msg.includes('manual budget unlock') ||
+            msg.includes('free-only') ||
+            msg.includes('budget') ||
+            msg.includes('spend cap'))
+        ) {
+          void fetchTokenUsage(true);
+        }
+      } catch {
+        // Ignore heartbeat frames
+      }
+    };
+
+    const handleFocus = () => {
+      void fetchTokenUsage(true);
+    };
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        void fetchTokenUsage(true);
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    const pollTimer = window.setInterval(() => {
+      if (!document.hidden) {
+        void fetchTokenUsage(true);
+      }
+    }, 10_000);
+
+    return () => {
+      eventSource.close();
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(pollTimer);
+    };
+  }, [fetchTokenUsage]);
 
   const toggleSection = (key: string) => {
     setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -373,6 +490,19 @@ export default function ProfilePage() {
         <Box sx={{ p: { xs: 2, md: 4 }, maxWidth: 1200, mx: 'auto', position: 'relative', zIndex: 2 }}>
           {/* Profile Header (Clean avatar box, inline editable name) */}
           <ProfileHeader profile={profile} onUpdate={handleUpdateIdentity} />
+
+          {/* OpenRouter Daily / Monthly / Yearly / All-Time Token Usage */}
+          <TokenUsageSection
+            usage={tokenUsage}
+            loading={loadingUsage}
+            expanded={expandedSections.usage}
+            onToggle={() => toggleSection('usage')}
+            onRefresh={() => void fetchTokenUsage(false)}
+            onUnlockBudget={handleUnlockBudget}
+            unlocking={unlockingBudget}
+            onToggleFreeOnly={handleToggleFreeOnly}
+            togglingFreeOnly={togglingFreeOnly}
+          />
 
           {/* 4-Slot Resumes Hub */}
           <ResumeStrategyHub

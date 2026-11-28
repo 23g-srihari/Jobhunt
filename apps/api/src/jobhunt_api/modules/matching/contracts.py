@@ -117,6 +117,15 @@ class JobMatchEvaluationResult(BaseModel):
         default="",
         description="Tailored, human-sounding LinkedIn referral outreach pitch",
     )
+    model_used: str = Field(
+        default="",
+        description="Effective OpenRouter model ID that produced this evaluation",
+    )
+    cached_tokens: int = Field(
+        default=0,
+        ge=0,
+        description="Input prompt tokens served from provider KV cache",
+    )
 
 
 @dataclass(frozen=True, slots=True)

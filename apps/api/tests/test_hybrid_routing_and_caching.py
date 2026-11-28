@@ -35,6 +35,7 @@ from jobhunt_api.modules.matching import (
     OpenRouterModelUnavailableError,
     ResumeEvaluation,
     build_free_model_pool,
+    rank_free_model_ids,
 )
 from jobhunt_api.modules.matching.contracts import ExperienceVerdict
 from jobhunt_api.modules.resumes import ResumeDetail, ResumeStorageManager
@@ -188,7 +189,7 @@ async def test_free_rate_limiter_handles_non_advancing_mock_sleeper() -> None:
 
 
 def test_build_free_model_pool_filters_live_catalog_and_deduplicates() -> None:
-    """Preferred :free leads live models; deprecated defaults are excluded cleanly."""
+    """Preferred :free leads live models; cold pool falls back to openrouter/free."""
     pool = build_free_model_pool(
         preferred_free_model="google/gemma-3-27b-it:free",
         live_free_models=[
@@ -203,8 +204,32 @@ def test_build_free_model_pool_filters_live_catalog_and_deduplicates() -> None:
     assert "mistralai/mistral-small:free" in pool
     assert "qwen/qwen3-next-80b-a3b-instruct:free" not in pool
     assert "paid/should-ignore" not in pool
-    assert "openrouter/free" in pool
+    assert pool[-1] == "openrouter/free"
     assert len(pool) == len(set(pool))
+
+    # Cold/offline pool has zero hardcoded versioned slugs
+    cold_pool = build_free_model_pool(preferred_free_model="openrouter/free")
+    assert cold_pool == ("openrouter/free",)
+
+
+def test_rank_free_model_ids_orders_dynamically_without_hardcoded_slugs() -> None:
+    """Live free models rank by evaluator capability and context window."""
+    ranked = rank_free_model_ids(
+        [
+            ("meta-llama/llama-guard-4-12b:free", 131072),
+            ("vendor/small-experimental:free", 32768),
+            ("qwen/qwen-future-next:free", 262144),
+            ("deepseek/deepseek-v4:free", 131072),
+            ("paid/non-free-model", 1000000),
+            ("openrouter/free", 200000),
+        ]
+    )
+    assert ranked[0] == "qwen/qwen-future-next:free"
+    assert ranked[1] == "deepseek/deepseek-v4:free"
+    assert ranked[2] == "vendor/small-experimental:free"
+    assert ranked[-2] == "meta-llama/llama-guard-4-12b:free"
+    assert ranked[-1] == "openrouter/free"
+    assert "paid/non-free-model" not in ranked
 
 
 def test_hybrid_router_backoff_single_probe_lock_and_utc_midnight_reset() -> None:
@@ -453,6 +478,53 @@ async def test_hybrid_rotates_free_models_spills_to_paid_and_recovers() -> None:
 
 
 @pytest.mark.anyio
+async def test_hybrid_evicts_404_retired_free_model_for_session() -> None:
+    """404 on a retired :free model permanently removes it from session rotation."""
+    called: list[str] = []
+    utc_day = {"d": "2026-11-27"}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content.decode("utf-8"))["model"]
+        called.append(model)
+        if model == "dead-old:free" and utc_day["d"] == "2026-11-27":
+            return httpx.Response(
+                404, json={"error": {"message": "No endpoints found for model"}}
+            )
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": _valid_eval_json(87)}}]}
+        )
+
+    router = HybridModelRouter(
+        paid_model="deepseek/deepseek-chat",
+        free_models=["dead-old:free", "live-new:free", "openrouter/free"],
+        utc_date_fn=lambda: utc_day["d"],
+    )
+    limiter = FreeTierRateLimiter(min_spacing_seconds=0.0)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        evaluator = OpenRouterEvaluator(
+            api_key="sk-or-test",
+            selected_model="deepseek/deepseek-chat",
+            client=client,
+        )
+        evaluator.attach_hybrid_router(router, rate_limiter=limiter)
+
+        r1 = await evaluator.evaluate_job(_sample_target("j1"), [_sample_resume()])
+        assert r1.highest_score == 87
+        assert called == ["dead-old:free", "live-new:free"]
+
+        # Next job skips dead-old:free completely (sticks to live-new:free)
+        called.clear()
+        r2 = await evaluator.evaluate_job(_sample_target("j2"), [_sample_resume()])
+        assert r2.highest_score == 87
+        assert called == ["live-new:free"]
+
+        # UTC rollover clears retired models cleanly
+        utc_day["d"] = "2026-11-28"
+        _, candidates_after_reset, _ = router.plan_attempts()
+        assert "dead-old:free" in candidates_after_reset
+
+
+@pytest.mark.anyio
 async def test_hybrid_daily_limit_429_switches_immediately_to_paid() -> None:
     """Account-wide daily limit 429 skips extra free tries and jumps to Paid."""
     called: list[str] = []
@@ -623,6 +695,49 @@ async def test_batch_engine_warms_first_job_before_parallel_workers(
 
 
 @pytest.mark.anyio
+async def test_batch_engine_refreshes_async_live_free_models_on_run_batch(
+    tmp_path: Path,
+) -> None:
+    """run_batch awaits async live-model provider before building Hybrid router."""
+    db_file = tmp_path / "async_live.db"
+    init_database(db_file)
+    repo = JobHuntRepository(db_file)
+    resume_mgr = ResumeStorageManager(db_file, tmp_path / "resumes")
+    resume_mgr.save_resume(1, "Backend", "# Python FastAPI", 4.0)
+    _seed_jobs(repo, count=1)
+
+    settings_mgr = MatchingSettingsManager(tmp_path / "settings.json")
+    settings_mgr.update_settings(
+        MatchingSettingsUpdate(
+            openrouter_api_key="sk-or-test-key",
+            selected_model="deepseek/deepseek-chat",
+            hybrid_mode_enabled=True,
+        )
+    )
+
+    dummy_eval = AsyncMock(spec=JobMatchEvaluator)
+    dummy_eval.evaluate_job.return_value = JobMatchEvaluationResult.model_validate_json(
+        _valid_eval_json(88)
+    )
+    engine = JobMatchingBatchEngine(
+        repo,
+        resume_mgr,
+        dummy_eval,
+        config=MatchingEngineConfig(settings_manager=settings_mgr),
+    )
+
+    async def _async_live_provider() -> list[str]:
+        return ["brand-new/async-model:free", "openrouter/free"]
+
+    engine.set_live_free_models_provider(_async_live_provider)
+    report = await engine.run_batch(limit=1)
+    assert report.approved_count == 1
+    assert engine.hybrid_router is not None
+    _, candidates, _ = engine.hybrid_router.plan_attempts()
+    assert candidates == ("brand-new/async-model:free", "openrouter/free")
+
+
+@pytest.mark.anyio
 async def test_batch_engine_persists_hybrid_router_across_batches(
     tmp_path: Path,
 ) -> None:
@@ -651,7 +766,7 @@ async def test_batch_engine_persists_hybrid_router_across_batches(
         lambda: ["qwen/qwen3-next-80b-a3b-instruct:free"]
     )
 
-    ev1, conc1, _, label1 = engine._resolve_runtime_evaluator()
+    ev1, conc1, _, label1, _ = engine._resolve_runtime_evaluator()
     router1 = engine.hybrid_router
     assert router1 is not None
     assert conc1 == HYBRID_DEFAULT_CONCURRENCY
@@ -659,7 +774,7 @@ async def test_batch_engine_persists_hybrid_router_across_batches(
 
     # Daily exhaustion persists across subsequent batch resolutions
     router1.mark_daily_limit_exhausted()
-    ev2, _, _, _ = engine._resolve_runtime_evaluator()
+    ev2, _, _, _, _ = engine._resolve_runtime_evaluator()
     assert engine.hybrid_router is router1
     assert engine.hybrid_router.free_blocked_until_utc_date is not None
     assert isinstance(ev1, OpenRouterEvaluator) and isinstance(ev2, OpenRouterEvaluator)
@@ -670,9 +785,121 @@ async def test_batch_engine_persists_hybrid_router_across_batches(
     settings_mgr.update_settings(
         MatchingSettingsUpdate(selected_model="openai/gpt-4o-mini")
     )
-    ev3, _, _, _ = engine._resolve_runtime_evaluator()
+    ev3, _, _, _, _ = engine._resolve_runtime_evaluator()
     assert engine.hybrid_router is not router1
     assert engine.hybrid_router is not None
     assert engine.hybrid_router.paid_model == "openai/gpt-4o-mini"
     assert isinstance(ev3, OpenRouterEvaluator)
     await ev3.close()
+
+
+@pytest.mark.anyio
+async def test_openrouter_free_resolves_underlying_model_and_logs() -> None:
+    """openrouter/free records resolved response model and emits active model log."""
+    recorded: list[tuple[str, int, int, float, int]] = []
+    logs: list[tuple[str, str]] = []
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen/qwen3-next-80b-a3b-instruct",
+                "choices": [{"message": {"content": _valid_eval_json(91)}}],
+                "usage": {
+                    "prompt_tokens": 400,
+                    "completion_tokens": 80,
+                    "cost": 0.0,
+                },
+            },
+        )
+
+    router = HybridModelRouter(
+        paid_model="deepseek/deepseek-chat",
+        free_models=["openrouter/free"],
+    )
+    limiter = FreeTierRateLimiter(min_spacing_seconds=0.0)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        evaluator = OpenRouterEvaluator(
+            api_key="sk-or-test",
+            selected_model="deepseek/deepseek-chat",
+            client=client,
+            log_emitter=lambda lvl, msg: logs.append((lvl, msg)),
+        )
+        evaluator.attach_hybrid_router(router, rate_limiter=limiter)
+        evaluator.attach_usage_recorder(
+            lambda m, i, o, c, k=0: recorded.append((m, i, o, c, k))
+        )
+        res = await evaluator.evaluate_job(_sample_target("j1"), [_sample_resume()])
+
+    assert res.model_used == "qwen/qwen3-next-80b-a3b-instruct:free"
+    assert recorded == [("qwen/qwen3-next-80b-a3b-instruct:free", 400, 80, 0.0, 0)]
+    assert any("qwen/qwen3-next-80b-a3b-instruct:free" in msg for _, msg in logs)
+
+
+@pytest.mark.anyio
+async def test_batch_engine_logs_hybrid_pool_approved_model_and_summary(
+    tmp_path: Path,
+) -> None:
+    """Batch Hunt Logs show pool selection, model/KV tag, and per-model summary."""
+    db_file = tmp_path / "batch_logs.db"
+    init_database(db_file)
+    repo = JobHuntRepository(db_file)
+    resume_mgr = ResumeStorageManager(db_file, tmp_path / "resumes")
+    resume_mgr.save_resume(1, "Backend", "# Python FastAPI", 4.0)
+    _seed_jobs(repo, count=1)
+
+    settings_mgr = MatchingSettingsManager(tmp_path / "settings.json")
+    settings_mgr.update_settings(
+        MatchingSettingsUpdate(
+            openrouter_api_key="sk-or-test-key",
+            selected_model="deepseek/deepseek-chat",
+            hybrid_mode_enabled=True,
+        )
+    )
+    logs: list[tuple[str, str]] = []
+    engine = JobMatchingBatchEngine(
+        repo,
+        resume_mgr,
+        config=MatchingEngineConfig(settings_manager=settings_mgr),
+        log_emitter=lambda lvl, msg: logs.append((lvl, msg)),
+    )
+    engine.set_live_free_models_provider(
+        lambda: ["qwen/live-top:free", "openrouter/free"]
+    )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content.decode("utf-8"))["model"]
+        return httpx.Response(
+            200,
+            json={
+                "model": model,
+                "choices": [{"message": {"content": _valid_eval_json(90)}}],
+                "usage": {
+                    "prompt_tokens": 1800,
+                    "completion_tokens": 150,
+                    "prompt_tokens_details": {"cached_tokens": 1200},
+                    "cost": 0.0,
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        ev = OpenRouterEvaluator(
+            api_key="sk-or-test-key",
+            selected_model="deepseek/deepseek-chat",
+            client=client,
+            log_emitter=lambda lvl, msg: logs.append((lvl, msg)),
+        )
+        engine._evaluator = ev
+        ev.attach_hybrid_router(
+            engine._resolve_hybrid_router(settings_mgr.get_settings()),
+            rate_limiter=FreeTierRateLimiter(min_spacing_seconds=0.0),
+        )
+        report = await engine.run_batch(limit=1)
+
+    assert report.approved_count == 1
+    joined = "\n".join(msg for _, msg in logs)
+    assert "Hybrid free pool" in joined
+    assert "qwen/live-top:free" in joined
+    assert "[model=qwen/live-top:free, cache=1,200 tok]" in joined
+    assert "Models used: qwen/live-top:free x1 (KV cached 1,200 tok)." in joined
