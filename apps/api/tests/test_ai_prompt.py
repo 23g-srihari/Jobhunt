@@ -10,6 +10,7 @@ from jobhunt_api.modules.matching.contracts import (
     JobMatchTarget,
 )
 from jobhunt_api.modules.matching.prompt import (
+    SYSTEM_PROMPT,
     build_matching_user_prompt,
     extract_json_from_llm_response,
     parse_llm_matching_response,
@@ -131,7 +132,6 @@ def test_build_matching_user_prompt_raises_on_zero_resumes() -> None:
 def test_build_matching_user_prompt_raises_on_more_than_four_resumes() -> None:
     target = _sample_target()
     resumes = [_sample_resume(slot=i, name=f"R{i}") for i in range(1, 5)]
-    # 5th resume
     now_iso = datetime.now(UTC).isoformat()
     extra_resume = ResumeDetail(
         slot=1,
@@ -149,14 +149,12 @@ def test_build_matching_user_prompt_raises_on_more_than_four_resumes() -> None:
 
 def test_build_matching_user_prompt_includes_all_metadata_and_yoe_badges() -> None:
     target = _sample_target(company="Acme Corp", location="Bengaluru", is_remote=True)
-    # Pass in reverse order (slot 2 before slot 1) to test deterministic sorting
     resumes = [
         _sample_resume(slot=2, name="Senior Backend", yoe=4.0),
         _sample_resume(slot=1, name="AI Engineer", yoe=1.5),
     ]
     prompt = build_matching_user_prompt(target, resumes)
 
-    # Verify Resumes appear first (before target job) for prefix caching
     resume_pos = prompt.find("### CANDIDATE RESUMES TO EVALUATE")
     schema_pos = prompt.find("### MANDATORY JSON OUTPUT SCHEMA")
     job_pos = prompt.find("### TARGET JOB POSTING TO EVALUATE")
@@ -164,7 +162,6 @@ def test_build_matching_user_prompt_includes_all_metadata_and_yoe_badges() -> No
     err = "Prefix must be Resumes + Schema, suffix must be Job"
     assert resume_pos < schema_pos < job_pos, err
 
-    # Verify deterministic sorting (Slot 1 before Slot 2)
     slot1_pos = prompt.find("SLOT 1: AI Engineer")
     slot2_pos = prompt.find("SLOT 2: Senior Backend")
     assert slot1_pos < slot2_pos, "Resumes must be deterministically sorted by slot"
@@ -183,6 +180,14 @@ def test_build_matching_user_prompt_normalizes_unspecified_fields() -> None:
     assert "Company: Unspecified" in prompt
     assert "Location: Unspecified" in prompt
     assert "Remote: No" in prompt
+
+
+def test_system_prompt_defines_gate_zero_consultancy_rejection() -> None:
+    """System prompt explicitly instructs Gate 0 consultancy and agency rejection."""
+    assert "GATE 0 (Direct Employer Authenticity Check" in SYSTEM_PROMPT
+    assert "Outright REJECT (score 0 across ALL resumes)" in SYSTEM_PROMPT
+    assert "recruitment consultancy, staffing agency" in SYSTEM_PROMPT
+    assert "PASS: Legitimate direct employers" in SYSTEM_PROMPT
 
 
 # ============================================================================
@@ -235,6 +240,42 @@ def test_parse_llm_matching_response_valid() -> None:
     assert result.salary_estimate == "₹ 20 - 28 LPA"
     assert len(result.evaluations) == 1
     assert result.evaluations[0].experience_verdict == ExperienceVerdict.MEETS
+
+
+def test_parse_llm_matching_response_handles_gate_zero_consultancy_rejection() -> None:
+    """Gate 0 agency rejection outputs valid 0-score compact result."""
+    rejection_json = """{
+      "evaluations": [
+        {
+          "slot": 1,
+          "custom_name": "SDE1 Python",
+          "years_of_experience": 1.0,
+          "score": 0,
+          "experience_verdict": "UNDER",
+          "matching_skills": [],
+          "gap_skills": [],
+          "reasoning": "Rejected: Third-party staffing consultancy."
+        }
+      ],
+      "best_slot": 1,
+      "best_resume_name": "SDE1 Python",
+      "highest_score": 0,
+      "experience_required_range": "Not specified",
+      "key_match_summary": "REJECTED: ABC Placement is a recruitment agency.",
+      "top_matching_skills": [],
+      "critical_gaps": [],
+      "salary_estimate": "",
+      "interview_prep_topics": [],
+      "interview_rounds": [],
+      "referral_message": ""
+    }"""
+    result = parse_llm_matching_response(rejection_json)
+    assert result.highest_score == 0
+    assert result.evaluations[0].score == 0
+    assert result.evaluations[0].experience_verdict == ExperienceVerdict.UNDER
+    assert "recruitment agency" in result.key_match_summary
+    assert result.salary_estimate == ""
+    assert result.interview_rounds == []
 
 
 def test_parse_llm_matching_response_rejects_out_of_range_scores() -> None:
