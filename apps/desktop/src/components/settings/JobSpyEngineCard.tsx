@@ -1,6 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+﻿import { useState, useEffect, useCallback } from 'react';
 import { Box, Typography, Button, CircularProgress, Alert, Tooltip, IconButton } from '@mui/material';
-import SystemUpdateAltIcon from '@mui/icons-material/SystemUpdateAlt';
+import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafety';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
@@ -25,19 +25,8 @@ interface JobSpyEngineCardProps {
   onFeedback: (feedback: { message: string; severity: 'success' | 'error' }) => void;
 }
 
-function formatUpgradeMessage(res: PatchUpgradeResponse): string {
-  const versionChanged = res.previous_version !== res.current_version;
-
-  if (res.status === 'NO_PATCH_AVAILABLE') {
-    return `python-jobspy is already up to date (v${res.current_version})`;
-  }
+function formatVerifyMessage(res: PatchUpgradeResponse): string {
   if (res.status === 'PATCH_VERIFIED') {
-    if (versionChanged && res.units_unquarantined > 0) {
-      return `Updated v${res.previous_version} → v${res.current_version} and restored ${res.units_unquarantined} unit(s)`;
-    }
-    if (versionChanged) {
-      return `Updated python-jobspy v${res.previous_version} → v${res.current_version}`;
-    }
     if (res.units_unquarantined > 0) {
       return `Verification passed — restored ${res.units_unquarantined} quarantined unit(s)`;
     }
@@ -49,7 +38,6 @@ function formatUpgradeMessage(res: PatchUpgradeResponse): string {
 export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
   const [statusData, setStatusData] = useState<SourcesQuarantineStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
-  const [upgrading, setUpgrading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [inlineResult, setInlineResult] = useState<{
@@ -81,23 +69,18 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
     loadSourcesStatus();
   }, [loadSourcesStatus]);
 
-  const handleAction = async (forceProbe: boolean) => {
-    if (forceProbe) {
-      setVerifying(true);
-    } else {
-      setUpgrading(true);
-    }
+  const handleVerify = async () => {
+    setVerifying(true);
     setInlineResult(null);
 
     try {
-      const res = await collectionService.upgradeAndVerifySources({ force_probe: forceProbe });
+      const res = await collectionService.upgradeAndVerifySources({ force_probe: true });
       await loadSourcesStatus();
 
-      const isErrorOutcome = res.status === 'UPGRADE_FAILED' || res.status === 'PATCH_PROBE_FAILED';
-      const friendlyMessage = formatUpgradeMessage(res);
-      const versionChanged = res.previous_version !== res.current_version;
+      const isErrorOutcome = res.status === 'PATCH_PROBE_FAILED';
+      const friendlyMessage = formatVerifyMessage(res);
 
-      if (isErrorOutcome || versionChanged || res.units_unquarantined > 0) {
+      if (isErrorOutcome || res.units_unquarantined > 0) {
         setInlineResult({
           severity: isErrorOutcome ? 'error' : 'success',
           text: friendlyMessage,
@@ -109,11 +92,10 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
         severity: isErrorOutcome ? 'error' : 'success',
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to update python-jobspy';
+      const msg = err instanceof Error ? err.message : 'Failed to verify scraper boards';
       setInlineResult({ severity: 'error', text: msg });
       onFeedback({ message: msg, severity: 'error' });
     } finally {
-      setUpgrading(false);
       setVerifying(false);
     }
   };
@@ -123,10 +105,9 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
   const versionLabel = statusData?.jobspy_version
     ? `v${statusData.jobspy_version}`
     : loadingStatus
-      ? 'CHECKING...'
-      : 'OFFLINE';
+      ? 'SYNCING...'
+      : 'ONLINE';
   const isHealthy = Boolean(statusData) && quarantinedCount === 0 && !statusError;
-  const busy = upgrading || verifying;
   const showCodeRedButton = codeRed.active || import.meta.env.DEV;
 
   return (
@@ -134,7 +115,7 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
       {/* Header Row */}
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5, gap: 2, flexWrap: 'wrap' }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-          <SystemUpdateAltIcon sx={{ color: ACCENT, fontSize: 20 }} />
+          <HealthAndSafetyIcon sx={{ color: ACCENT, fontSize: 20 }} />
           <Typography
             sx={{
               fontFamily: "'Chakra Petch', sans-serif",
@@ -143,7 +124,7 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
               color: TEXT,
             }}
           >
-            SCRAPER ENGINE (PYTHON-JOBSPY)
+            SCRAPER BOARD HEALTH & CONNECTORS
           </Typography>
         </Box>
 
@@ -152,12 +133,12 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
             active={isHealthy}
             label={quarantinedCount > 0 ? `${versionLabel} · ${quarantinedCount} QUARANTINED` : versionLabel}
           />
-          <Tooltip title="Refresh status">
+          <Tooltip title="Refresh board status">
             <span>
               <IconButton
                 size="small"
                 onClick={loadSourcesStatus}
-                disabled={loadingStatus || busy}
+                disabled={loadingStatus || verifying}
                 sx={{ color: TEXT_SEC, '&:hover': { color: ACCENT } }}
               >
                 {loadingStatus ? (
@@ -172,7 +153,7 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
       </Box>
 
       <Typography sx={{ color: TEXT_SEC, fontSize: '0.8rem', mb: 2, lineHeight: 1.5 }}>
-        Keep <strong style={{ color: TEXT }}>python-jobspy</strong> updated when job boards change layout, or verify quarantined sources.
+        Real-time health, rate-limit tracking, and quarantine status for <strong style={{ color: TEXT }}>LinkedIn</strong>, <strong style={{ color: TEXT }}>Indeed</strong>, and <strong style={{ color: TEXT }}>Naukri</strong> collection sources.
       </Typography>
 
       {statusError && (
@@ -187,11 +168,11 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
             fontSize: '0.75rem',
           }}
         >
-          Unable to read JobSpy status: {statusError}
+          Unable to read scraper status: {statusError}
         </Alert>
       )}
 
-      {/* Source Health Strip + Actions */}
+      {/* Source Health Strip */}
       <Box
         sx={{
           display: 'grid',
@@ -212,7 +193,7 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
           return (
             <Tooltip
               key={src.source}
-              title={quarantined && src.reason ? src.reason : `${src.source.toUpperCase()} collector posture`}
+              title={quarantined && src.reason ? src.reason : `${src.source.toUpperCase()} connector posture`}
             >
               <Box
                 sx={{
@@ -266,7 +247,7 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
         })}
       </Box>
 
-      {/* Inline Alert only on real upgrades, restored boards, or errors */}
+      {/* Inline Alert only on probe results or errors */}
       {inlineResult && (
         <Alert
           severity={inlineResult.severity}
@@ -346,8 +327,8 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
           <Button
             size="small"
             variant="outlined"
-            onClick={() => handleAction(true)}
-            disabled={busy}
+            onClick={handleVerify}
+            disabled={verifying}
             sx={{
               fontFamily: "'JetBrains Mono', monospace",
               fontSize: '0.72rem',
@@ -359,26 +340,7 @@ export function JobSpyEngineCard({ onFeedback }: JobSpyEngineCardProps) {
               '&:hover': { borderColor: ACCENT, backgroundColor: 'rgba(255, 77, 0, 0.06)' },
             }}
           >
-            {verifying ? 'VERIFYING...' : 'VERIFY'}
-          </Button>
-
-          <Button
-            size="small"
-            variant="contained"
-            onClick={() => handleAction(false)}
-            disabled={busy}
-            sx={{
-              fontFamily: "'JetBrains Mono', monospace",
-              fontSize: '0.72rem',
-              fontWeight: 800,
-              px: 2.25,
-              py: 0.7,
-              backgroundColor: ACCENT,
-              color: '#fff',
-              '&:hover': { backgroundColor: '#e04300' },
-            }}
-          >
-            {upgrading ? 'UPDATING...' : 'UPDATE'}
+            {verifying ? 'VERIFYING BOARDS...' : 'VERIFY BOARDS'}
           </Button>
         </Box>
       </Box>

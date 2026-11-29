@@ -33,3 +33,8 @@ apps/desktop/src-tauri/target/
 
 # Local development mock data (untracked in git)
 apps/desktop/src/mocks/
+
+apps/api/build/
+apps/desktop/src-tauri/binaries/
+release/
+*.log
