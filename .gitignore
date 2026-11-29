@@ -17,11 +17,12 @@ data/
 *.db
 *.db-wal
 *.db-shm
+.jobhunt/
 
 # Documentation and notes
 *.md
 **/*.md
-!README.md
+!/README.md
 
 # Legacy reference frontend
 frontend/
@@ -37,6 +38,8 @@ apps/desktop/src-tauri/target/
 apps/desktop/src/mocks/
 
 apps/api/build/
+apps/api/*.spec
+!apps/api/jobhunt.spec
 apps/desktop/src-tauri/binaries/
 release/
 *.log
