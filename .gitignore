@@ -1,17 +1,18 @@
+# Python virtual environment
 .venv/
+venv/
+ENV/
+env/
+
+# Python cache and build
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.env
-.env.*
-!.env.example
-dist/
+*$py.class
 *.egg-info/
-.coverage
-htmlcov/
-.jobhunt/
+dist/
+build/
+
+# Local databases and runtime state
 data/
 *.db
 *.db-wal
@@ -20,6 +21,7 @@ data/
 # Documentation and notes
 *.md
 **/*.md
+!README.md
 
 # Legacy reference frontend
 frontend/
